@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vantage Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon-48.png" alt="Vantage" class="brand-icon" />
+          <div>
+            <h1>Vantage</h1>
+            <p class="subtitle">Cart &amp; Watchlist Sync</p>
+          </div>
+        </div>
+        <span id="status-pill" class="pill pill-muted">Not connected</span>
+      </header>
+
+      <section class="card">
+        <label class="field">
+          <span>Server URL</span>
+          <input id="server-url" type="url" placeholder="https://deals.example.com" />
+        </label>
+        <label class="field">
+          <span>API Token</span>
+          <input id="api-token" type="password" placeholder="vtg_..." />
+        </label>
+        <div class="row">
+          <button id="save-btn" class="btn btn-primary" type="button">Save &amp; Test</button>
+          <button id="sync-btn" class="btn btn-secondary" type="button">Sync Current Tab</button>
+        </div>
+      </section>
+
+      <section class="card status-card">
+        <div class="status-title">Last Sync</div>
+        <p id="last-sync-text" class="status-body">No sync recorded yet.</p>
+      </section>
+
+      <p id="feedback" class="feedback" role="status"></p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

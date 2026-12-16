@@ -1,0 +1,25 @@
+services:
+  vantage:
+    image: ghcr.io/jhinxdev/vantage:latest
+    container_name: vantage
+    restart: unless-stopped
+    environment:
+      VANTAGE_HOST: 0.0.0.0
+      VANTAGE_PORT: 4720
+      VANTAGE_DATA_DIR: /data
+      VANTAGE_DEFAULT_REGION: ${VANTAGE_DEFAULT_REGION:-CA}
+      VANTAGE_DEFAULT_CURRENCY: ${VANTAGE_DEFAULT_CURRENCY:-CAD}
+      VANTAGE_CHECK_INTERVAL_MINUTES: ${VANTAGE_CHECK_INTERVAL_MINUTES:-240}
+      VANTAGE_RADAR_INTERVAL_MINUTES: ${VANTAGE_RADAR_INTERVAL_MINUTES:-45}
+      VANTAGE_LOG_LEVEL: ${VANTAGE_LOG_LEVEL:-info}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./data:/data
+    ports:
+      - "${VANTAGE_PORT:-4720}:4720"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4720/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

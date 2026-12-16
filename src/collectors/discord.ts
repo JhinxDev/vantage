@@ -1,0 +1,192 @@
+import type { RadarDeal, TrackedItem } from "../types.js";
+import type { FetchLike } from "./amazon.js";
+
+const WEBHOOK_URL_RE = /^https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
+
+export function isValidDiscordWebhookUrl(url: string | null | undefined): boolean {
+  return WEBHOOK_URL_RE.test(String(url ?? "").trim());
+}
+
+export interface DiscordSendResult {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+}
+
+function formatMoney(amount: number | null, currency: string): string {
+  if (amount === null || !Number.isFinite(amount)) return "N/A";
+  return `${currency} ${amount.toFixed(2)}`;
+}
+
+function bucketLabel(bucket: TrackedItem["bucket"]): string {
+  switch (bucket) {
+    case "amazon_cart":
+      return "Amazon Cart";
+    case "amazon_saved":
+      return "Amazon Saved for Later";
+    case "ebay_watchlist":
+      return "eBay Watchlist";
+    default:
+      return "Tracked Item";
+  }
+}
+
+export function buildItemDealEmbed(item: TrackedItem, triggerReason: string) {
+  const fields: Array<{ name: string; value: string; inline?: boolean }> = [
+    {
+      name: "Effective Price",
+      value: formatMoney(item.effectivePrice, item.currency),
+      inline: true,
+    },
+    {
+      name: "Deal Score",
+      value: `${item.dealScore}/100 (${item.dealTier.toUpperCase()})`,
+      inline: true,
+    },
+    {
+      name: "Source",
+      value: bucketLabel(item.bucket),
+      inline: true,
+    },
+  ];
+
+  const breakdownParts: string[] = [];
+  if (item.listedPrice !== null) breakdownParts.push(`Listed: ${formatMoney(item.listedPrice, item.currency)}`);
+  if (item.couponDiscount > 0) breakdownParts.push(`Coupon: -${formatMoney(item.couponDiscount, item.currency)}`);
+  if (item.shippingCost > 0) breakdownParts.push(`Shipping: +${formatMoney(item.shippingCost, item.currency)}`);
+  if (breakdownParts.length > 0) {
+    fields.push({ name: "Price Breakdown", value: breakdownParts.join(" · "), inline: false });
+  }
+
+  const baselineParts: string[] = [];
+  const median = item.median90d ?? item.camelAvg90d;
+  const atl = item.camelAtlPrice ?? item.lowestObserved;
+  if (median !== null) baselineParts.push(`90d Median: ${formatMoney(median, item.currency)}`);
+  if (atl !== null) baselineParts.push(`All-Time Low: ${formatMoney(atl, item.currency)}`);
+  if (baselineParts.length > 0) {
+    fields.push({ name: "Historical Baseline", value: baselineParts.join(" · "), inline: false });
+  }
+
+  return {
+    username: "Vantage Deals",
+    embeds: [
+      {
+        title: item.title.slice(0, 240),
+        url: item.url,
+        description: `**Why it triggered:** ${triggerReason}`,
+        color: item.dealTier === "steal" ? 0x10b981 : 0x3b82f6,
+        thumbnail: item.imageUrl ? { url: item.imageUrl } : undefined,
+        fields,
+        footer: {
+          text: `Vantage · ${item.marketplace.toUpperCase()} (${item.region})`,
+        },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+export function buildRadarDealEmbed(deal: RadarDeal, ruleName: string) {
+  return {
+    username: "Vantage Deal Radar",
+    embeds: [
+      {
+        title: deal.title.slice(0, 240),
+        url: deal.url,
+        description: `Matched Radar Rule **${ruleName}** · ${deal.reasons.join(" · ")}`,
+        color: 0x3b82f6,
+        fields: [
+          {
+            name: "Price",
+            value: formatMoney(deal.price, deal.currency),
+            inline: true,
+          },
+          {
+            name: "Radar Score",
+            value: `${deal.dealScore}/100`,
+            inline: true,
+          },
+          {
+            name: "Source",
+            value: deal.merchant ? `${deal.source.toUpperCase()} (${deal.merchant})` : deal.source.toUpperCase(),
+            inline: true,
+          },
+        ],
+        footer: {
+          text: "Vantage Deal Radar",
+        },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+async function postWebhook(
+  webhookUrl: string,
+  body: unknown,
+  fetchImpl: FetchLike = fetch,
+): Promise<DiscordSendResult> {
+  if (!isValidDiscordWebhookUrl(webhookUrl)) {
+    return { ok: false, error: "Invalid Discord webhook URL" };
+  }
+  try {
+    const res = await fetchImpl(webhookUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.status === 204 || res.ok) {
+      return { ok: true, statusCode: res.status };
+    }
+    const text = await res.text().catch(() => "");
+    return { ok: false, statusCode: res.status, error: text.slice(0, 200) || `HTTP ${res.status}` };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function sendDiscordDealAlert(
+  webhookUrl: string,
+  item: TrackedItem,
+  triggerReason: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<DiscordSendResult> {
+  return postWebhook(webhookUrl, buildItemDealEmbed(item, triggerReason), fetchImpl);
+}
+
+export async function sendDiscordRadarAlert(
+  webhookUrl: string,
+  deal: RadarDeal,
+  ruleName: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<DiscordSendResult> {
+  return postWebhook(webhookUrl, buildRadarDealEmbed(deal, ruleName), fetchImpl);
+}
+
+export async function sendDiscordTestAlert(
+  webhookUrl: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<DiscordSendResult> {
+  return postWebhook(
+    webhookUrl,
+    {
+      username: "Vantage Deals",
+      embeds: [
+        {
+          title: "Vantage Discord Webhook Connected",
+          description:
+            "High-signal steals from your Amazon Cart, eBay Watchlist, and Keyword Deal Radar will appear here.",
+          color: 0x10b981,
+          fields: [
+            { name: "Default Sensitivity", value: "Strict (Steals Only)", inline: true },
+            { name: "Status", value: "Ready", inline: true },
+          ],
+          footer: { text: "Vantage Test Notification" },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    },
+    fetchImpl,
+  );
+}

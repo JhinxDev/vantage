@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  computeEffectivePrice,
+  computeHistoricalStats,
+  evaluateAlertDecision,
+  isWithinQuietHours,
+  parseCouponText,
+  parsePriceText,
+  scoreItemDeal,
+} from "../src/scoring.js";
+
+test("parsePriceText and parseCouponText handle CAD/USD/EUR and percentage coupons", () => {
+  assert.equal(parsePriceText("CDN$ 189.99"), 189.99);
+  assert.equal(parsePriceText("CA $1,249.50"), 1249.5);
+  assert.equal(parsePriceText("129,99 €"), 129.99);
+  assert.equal(parsePriceText("Free shipping"), 0);
+
+  assert.equal(parseCouponText("Apply $25.00 coupon", 189.99), 25);
+  assert.equal(parseCouponText("Save 15% with coupon", 200), 30);
+  assert.equal(computeEffectivePrice(200, 30, 12.5), 182.5);
+});
+
+test("anti-mediocre scoring ignores fake MSRP and rewards real ATL / 90d median drops", () => {
+  // Mediocre item near its 90-day median
+  const mediocre = scoreItemDeal({
+    effectivePrice: 185,
+    listedPrice: 185,
+    couponDiscount: 0,
+    targetPrice: null,
+    inStock: true,
+    camelAtlPrice: 120,
+    camelAvg90d: 190,
+    median90d: 190,
+    lowestObserved: 175,
+  });
+  assert.equal(mediocre.tier, "mediocre");
+  assert.ok(mediocre.score < 35);
+
+  // Real steal: new ATL and 32% below 90-day median with coupon
+  const steal = scoreItemDeal({
+    effectivePrice: 125,
+    listedPrice: 145,
+    couponDiscount: 20,
+    targetPrice: null,
+    inStock: true,
+    camelAtlPrice: 135,
+    camelAvg90d: 185,
+    median90d: 185,
+    lowestObserved: 140,
+  });
+  assert.equal(steal.tier, "steal");
+  assert.equal(steal.isNewAtl, true);
+  assert.ok(steal.score >= 80);
+});
+
+test("evaluateAlertDecision enforces strict gating, 7-day cooldown, and additional drop bypass", () => {
+  const baseSettings = {
+    defaultSensitivity: "strict" as const,
+    cooldownHours: 168,
+    quietHoursEnabled: false,
+    quietHoursStart: "23:00",
+    quietHoursEnd: "07:30",
+  };
+
+  const stealScore = scoreItemDeal({
+    effectivePrice: 120,
+    listedPrice: 120,
+    couponDiscount: 0,
+    targetPrice: null,
+    inStock: true,
+    camelAtlPrice: 125,
+    camelAvg90d: 180,
+    median90d: 180,
+    lowestObserved: 130,
+  });
+
+  const now = new Date("2026-12-16T15:00:00Z");
+
+  // First alert sends
+  const first = evaluateAlertDecision(
+    {
+      status: "active",
+      inStock: true,
+      effectivePrice: 120,
+      sensitivity: null,
+      snoozedUntil: null,
+      dismissedDealAt: null,
+      lastAlertedAt: null,
+      lastAlertedPrice: null,
+    },
+    stealScore,
+    baseSettings,
+    "UTC",
+    now,
+  );
+  assert.equal(first.shouldSend, true);
+
+  // Within 7-day cooldown at same price -> suppressed
+  const samePriceCooldown = evaluateAlertDecision(
+    {
+      status: "active",
+      inStock: true,
+      effectivePrice: 120,
+      sensitivity: null,
+      snoozedUntil: null,
+      dismissedDealAt: null,
+      lastAlertedAt: "2026-12-15T15:00:00Z",
+      lastAlertedPrice: 120,
+    },
+    stealScore,
+    baseSettings,
+    "UTC",
+    now,
+  );
+  assert.equal(samePriceCooldown.shouldSend, false);
+  assert.match(samePriceCooldown.reason, /cooldown/i);
+
+  // Within cooldown, but dropped $10 more -> bypasses cooldown
+  const deeperDrop = evaluateAlertDecision(
+    {
+      status: "active",
+      inStock: true,
+      effectivePrice: 110,
+      sensitivity: null,
+      snoozedUntil: null,
+      dismissedDealAt: null,
+      lastAlertedAt: "2026-12-15T15:00:00Z",
+      lastAlertedPrice: 120,
+    },
+    stealScore,
+    baseSettings,
+    "UTC",
+    now,
+  );
+  assert.equal(deeperDrop.shouldSend, true);
+});
+
+test("quiet hours wrap cleanly across midnight", () => {
+  const settings = {
+    quietHoursEnabled: true,
+    quietHoursStart: "23:00",
+    quietHoursEnd: "07:00",
+  };
+  assert.equal(isWithinQuietHours(settings, new Date("2026-12-16T23:30:00Z"), "UTC"), true);
+  assert.equal(isWithinQuietHours(settings, new Date("2026-12-16T03:00:00Z"), "UTC"), true);
+  assert.equal(isWithinQuietHours(settings, new Date("2026-12-16T14:00:00Z"), "UTC"), false);
+});
+
+test("computeHistoricalStats computes 90-day median and min/max accurately", () => {
+  const nowMs = Date.parse("2026-12-16T12:00:00Z");
+  const stats = computeHistoricalStats(
+    [
+      { effectivePrice: 100, recordedAt: "2026-12-01T12:00:00Z" },
+      { effectivePrice: 150, recordedAt: "2026-12-05T12:00:00Z" },
+      { effectivePrice: 200, recordedAt: "2026-12-10T12:00:00Z" },
+    ],
+    nowMs,
+  );
+  assert.equal(stats.median90d, 150);
+  assert.equal(stats.lowestObserved, 100);
+  assert.equal(stats.priorLowestObserved, 100);
+  assert.equal(stats.highestObserved, 200);
+  assert.equal(stats.observedDays, 3);
+});

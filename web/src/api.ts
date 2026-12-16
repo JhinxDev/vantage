@@ -1,0 +1,154 @@
+import type {
+  AlertLog,
+  AppSettings,
+  ItemBucket,
+  ItemStatus,
+  OverviewData,
+  PriceSnapshot,
+  RadarDeal,
+  RadarRule,
+  RegionCode,
+  SensitivityPreset,
+  SyncEvent,
+  TrackedItem,
+} from "./types";
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => request<{ status: string; version: string; revision: string; uptimeSec: number }>("/api/health"),
+  overview: () => request<OverviewData>("/api/overview"),
+
+  listItems: (params?: { bucket?: ItemBucket | "all"; status?: ItemStatus | "all"; q?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.bucket) sp.set("bucket", params.bucket);
+    if (params?.status) sp.set("status", params.status);
+    if (params?.q) sp.set("q", params.q);
+    return request<{ items: TrackedItem[] }>(`/api/items?${sp.toString()}`);
+  },
+
+  getItemDetail: (id: number) =>
+    request<{ item: TrackedItem; snapshots: PriceSnapshot[]; alerts: AlertLog[] }>(`/api/items/${id}`),
+
+  addItem: (payload: { url: string; bucket?: ItemBucket; targetPrice?: number | null }) =>
+    request<{ item: TrackedItem }>("/api/items", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  patchItem: (
+    id: number,
+    payload: {
+      targetPrice?: number | null;
+      sensitivity?: SensitivityPreset | null;
+      bucket?: ItemBucket;
+      status?: ItemStatus;
+      snoozeDays?: number | null;
+      dismissDeal?: boolean;
+    },
+  ) =>
+    request<{ item: TrackedItem }>(`/api/items/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  refreshItem: (id: number) =>
+    request<{ item: TrackedItem; status: string; alertSent: boolean; detail?: string }>(
+      `/api/items/${id}/refresh`,
+      { method: "POST" },
+    ),
+
+  deleteItem: (id: number) =>
+    request<{ deleted: boolean }>(`/api/items/${id}`, { method: "DELETE" }),
+
+  refreshAll: () =>
+    request<{ checked: number; throttled: number; alertsSent: number }>("/api/sync/refresh-all", {
+      method: "POST",
+    }),
+
+  listSyncEvents: () => request<{ events: SyncEvent[] }>("/api/sync/events"),
+
+  listRadarRules: () => request<{ rules: RadarRule[] }>("/api/radar/rules"),
+  createRadarRule: (payload: {
+    name: string;
+    keywords: string[];
+    excludeKeywords?: string[];
+    maxPrice?: number | null;
+    minRfdScore?: number | null;
+    minDropPct?: number | null;
+    sources?: Array<"rfd" | "camel" | "ebay">;
+    notifyDiscord?: boolean;
+  }) =>
+    request<{ rule: RadarRule }>("/api/radar/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  patchRadarRule: (id: number, payload: Partial<RadarRule>) =>
+    request<{ rule: RadarRule }>(`/api/radar/rules/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteRadarRule: (id: number) =>
+    request<{ deleted: boolean }>(`/api/radar/rules/${id}`, { method: "DELETE" }),
+
+  listRadarDeals: (status: "new" | "tracked" | "dismissed" | "all" = "new") =>
+    request<{ deals: RadarDeal[] }>(`/api/radar/deals?status=${status}`),
+
+  scanRadar: () =>
+    request<{ candidatesScanned: number; matchedDeals: number; newDeals: number; alertsSent: number }>(
+      "/api/radar/scan",
+      { method: "POST" },
+    ),
+
+  patchRadarDeal: (id: number, status: "tracked" | "dismissed" | "new") =>
+    request<{ deal: RadarDeal; trackedItem: TrackedItem | null }>(`/api/radar/deals/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+
+  listAlerts: (status: "all" | "sent" | "suppressed" | "failed" = "all") =>
+    request<{ alerts: AlertLog[] }>(`/api/alerts?status=${status}`),
+
+  sendTestAlert: (webhookUrl?: string) =>
+    request<{ ok: boolean }>("/api/alerts/test", {
+      method: "POST",
+      body: JSON.stringify(webhookUrl ? { webhookUrl } : {}),
+    }),
+
+  getSettings: () => request<{ settings: AppSettings }>("/api/settings"),
+
+  updateSettings: (payload: {
+    defaultRegion?: RegionCode;
+    defaultCurrency?: string;
+    defaultSensitivity?: SensitivityPreset;
+    cooldownHours?: number;
+    quietHoursEnabled?: boolean;
+    quietHoursStart?: string;
+    quietHoursEnd?: string;
+    discordWebhookUrl?: string | null;
+  }) =>
+    request<{ settings: AppSettings }>("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  rotateApiToken: () =>
+    request<{ token: string; hint: string; settings: AppSettings }>("/api/settings/token", {
+      method: "POST",
+    }),
+};
