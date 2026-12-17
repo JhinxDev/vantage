@@ -758,7 +758,20 @@ export function createVantageServer(options: VantageServerOptions): Server {
         let trackedItem = null;
         if (nextStatus === "tracked") {
           const settings = db.getSettings();
-          const amazonParsed = parseAmazonUrl(deal.url, settings.defaultRegion);
+          let amazonParsed = parseAmazonUrl(deal.url, settings.defaultRegion);
+          if (!amazonParsed) {
+            const camelAsin = deal.url.match(/camelcamelcamel\.com\/product\/([A-Z0-9]{10})/i);
+            if (camelAsin) {
+              const hostMatch = deal.url.match(/^https?:\/\/([a-z]{2})\.camelcamelcamel\.com/i);
+              const region = normalizeRegion(hostMatch?.[1], settings.defaultRegion);
+              const cfg = getRegionConfig(region);
+              amazonParsed = {
+                asin: camelAsin[1].toUpperCase(),
+                region,
+                canonicalUrl: `https://${cfg.amazonDomain}/dp/${camelAsin[1].toUpperCase()}`,
+              };
+            }
+          }
           const ebayParsed = amazonParsed ? null : parseEbayUrl(deal.url, settings.defaultRegion);
           if (amazonParsed || ebayParsed) {
             const parsed = amazonParsed ?? ebayParsed!;

@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-16
+
+### Improved
+- **Sidebar Polish & Version Placement:** Removed the sub-label underneath the top-left `Vantage` wordmark and moved the `v0.1.2 · <region>` indicator cleanly into the sidebar footer.
+- **Live RedFlagDeals Atom & Camel Top Drops Support:** Upgraded `parseRedFlagDealsRss` to parse RedFlagDeals' live Atom `<entry>` XML feeds (with `<media:thumbnail>` images) alongside RSS 2.0 `<item>` feeds, improved Camel Top Drops current-price extraction (`to $X`), and added Camel ASIN promotion when tracking Radar deals.
+- **Sidebar Views Consistency:** Synced `Alerts & Discord` form state cleanly when `/api/settings` updates, removed duplicate `+ Add URL` action in `Cart & Watchlist`, added 1-click starter keyword presets in `Deal Radar`, and added live API Token / Discord Webhook status indicators in `Extension & Sync`.
+
 ## 0.1.1 - 2026-12-16
 
 ### Fixed

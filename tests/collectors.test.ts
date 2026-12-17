@@ -73,25 +73,26 @@ test("parseCamelHtml and parseEbayItemHtml extract baselines and JSON-LD offers"
   assert.equal(ebay.shippingCost, 15);
 });
 
-test("Radar RSS parsers and rule matching filter keywords, excludes, and max price", () => {
-  const rfdXml = `
-    <rss><channel>
-      <item>
-        <title>[Amazon.ca] WD Black SN850X 2TB NVMe SSD - $164.99 (35% off)</title>
-        <link>https://forums.redflagdeals.com/amazon-ca-wd-black-sn850x-2tb-2711111/</link>
-        <description>Score: 42</description>
-      </item>
-      <item>
-        <title>[Newegg] Refurbished NVMe Enclosure - $29.99</title>
-        <link>https://forums.redflagdeals.com/newegg-enclosure-2711112/</link>
-        <description>Score: 5</description>
-      </item>
-    </channel></rss>
+test("Radar RSS & Atom parsers and rule matching filter keywords, excludes, and max price", () => {
+  const rfdAtomXml = `
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+      <entry>
+        <link href="https://forums.redflagdeals.com/viewtopic.php?t=2711111"/>
+        <title type="html"><![CDATA[[Amazon.ca] WD Black SN850X 2TB NVMe SSD - $164.99 (35% off)]]></title>
+        <media:thumbnail url="https://example.com/sn850x.jpg"/>
+        <content type="html"><![CDATA[Score: 42]]></content>
+      </entry>
+      <entry>
+        <link href="https://forums.redflagdeals.com/viewtopic.php?t=2711112"/>
+        <title type="html"><![CDATA[[Newegg] Refurbished NVMe Enclosure - $29.99]]></title>
+        <content type="html"><![CDATA[Score: 5]]></content>
+      </entry>
+    </feed>
   `;
   const camelXml = `
     <rss><channel>
       <item>
-        <title>Crucial T500 2TB NVMe - down 28% ($154.99) from $214.99</title>
+        <title>Crucial T500 2TB NVMe - down 28.00% ($60.00) to $154.99 from $214.99</title>
         <link>https://ca.camelcamelcamel.com/product/B0CK2TC9JN</link>
         <description>Drop 28%</description>
       </item>
@@ -99,10 +100,12 @@ test("Radar RSS parsers and rule matching filter keywords, excludes, and max pri
   `;
 
   const candidates = [
-    ...parseRedFlagDealsRss(rfdXml, "CAD"),
+    ...parseRedFlagDealsRss(rfdAtomXml, "CAD"),
     ...parseCamelTopDropsRss(camelXml, "CAD"),
   ];
   assert.equal(candidates.length, 3);
+  assert.equal(candidates[0].imageUrl, "https://example.com/sn850x.jpg");
+  assert.equal(candidates[2].price, 154.99);
 
   const rule: RadarRule = {
     id: 1,

@@ -1,6 +1,6 @@
 {
   "name": "vantage",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Self-hosted Amazon & eBay deal tracker with companion browser sync, anti-mediocre deal scoring, keyword radar, and Discord alerts.",
   "license": "MIT",
   "author": "JhinxDev",

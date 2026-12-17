@@ -210,14 +210,6 @@ export function ItemsView({
               className="v-input w-full py-1.5 pl-9 pr-3 text-sm"
             />
           </div>
-          <button
-            type="button"
-            onClick={onOpenAddModal}
-            className="v-btn shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
-            style={{ background: "var(--accent-primary)" }}
-          >
-            + Add URL
-          </button>
         </div>
       </div>
 

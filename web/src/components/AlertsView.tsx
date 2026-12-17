@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bell, Check, Send, ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import { formatCurrency, formatRelativeTime } from "../format";
@@ -55,6 +55,16 @@ export function AlertsView({ settings, alerts, onUpdated }: AlertsViewProps) {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; ok: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!settings) return;
+    setSensitivity(settings.defaultSensitivity);
+    setRegion(settings.defaultRegion);
+    setCooldownHours(String(settings.cooldownHours));
+    setQuietEnabled(settings.quietHoursEnabled);
+    setQuietStart(settings.quietHoursStart);
+    setQuietEnd(settings.quietHoursEnd);
+  }, [settings]);
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
