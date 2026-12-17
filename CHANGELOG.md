@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-16
+
+### Added
+- **Built-in MCP Server (Streamable HTTP + Stdio):** Added zero-dependency JSON-RPC 2.0 MCP support via `POST /mcp` (with optional `VANTAGE_MCP_REQUIRE_AUTH=true` Bearer protection) and `vantage mcp` / `npm run mcp` (supporting both remote `VANTAGE_URL` proxy mode and local SQLite mode), exposing 14 tools for items, target prices, refreshes, Deal Radar rules/deals, alerts, and sync logs.
+- **MCP Setup Card:** Added a copyable `/mcp` endpoint panel inside **Extension & Sync**.
+
+### Fixed
+- **Clean Amazon Titles & Thumbnails:** Updated the companion extension (`extension/lib/parsers.js`), live collectors (`src/collectors/amazon.ts`), and database startup hygiene to strip trailing `"Opens in a new tab"` accessibility text, deduplicate `.a-truncate-full`/`.a-truncate-cut` concatenation, and reject `loadIndicators` / `.gif` loading spinners in favor of real product images.
+- **Resilient eBay Watchlist Sync:** Rewrote `parseEbayWatchlistPage` with an anchor-first `/itm/<id>` card walker (ignoring carousels and page chrome), added `MutationObserver` + staged hydration retries in `extension/content/ebay.js`, broadened `/mye/*` manifest URL matches, and prevented transient empty hydration reads from archiving active watchlist items.
+- **Honest Day-1 Deal Scoring:** Items with fewer than 2 observed days and no external historical baseline now report `unknown` (`Building price history baseline`) instead of treating a single initial snapshot as a 90-day median (`mediocre`), while still triggering `steal` alerts if a custom target price is met.
+
 ## 0.1.2 - 2026-12-16
 
 ### Improved

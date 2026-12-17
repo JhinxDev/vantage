@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy, Download, KeyRound, Puzzle, RefreshCw } from "lucide-react";
+import { Check, Copy, Cpu, Download, KeyRound, Puzzle, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import { formatRelativeTime } from "../format";
 import type { AppSettings, SyncEvent } from "../types";
@@ -168,6 +168,35 @@ export function ExtensionView({ settings, events, onUpdated }: ExtensionViewProp
               </button>
             </div>
           )}
+        </div>
+
+        <div className="v-subcard flex flex-col gap-3 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold">3. MCP Server (AI Agents)</div>
+              <div className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Connect Claude, Codex, or Antigravity via Streamable HTTP or local stdio.
+              </div>
+            </div>
+            <Cpu className="h-4 w-4 shrink-0" style={{ color: "var(--accent-primary)" }} />
+          </div>
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+            style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+          >
+            <span className="truncate">{`${serverOrigin}/mcp`}</span>
+            <button
+              type="button"
+              onClick={() => handleCopy(`${serverOrigin}/mcp`)}
+              className="v-btn inline-flex shrink-0 items-center gap-1 text-xs font-medium"
+              style={{ color: "var(--accent-hover)" }}
+            >
+              <Copy className="h-3.5 w-3.5" /> Copy MCP URL
+            </button>
+          </div>
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+            Stdio CLI is also supported via node dist/server/cli.js mcp with VANTAGE_URL.
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">

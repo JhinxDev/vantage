@@ -163,3 +163,36 @@ test("computeHistoricalStats computes 90-day median and min/max accurately", () 
   assert.equal(stats.highestObserved, 200);
   assert.equal(stats.observedDays, 3);
 });
+
+test("day-1 items without external baseline stay unknown instead of mediocre, unless targetPrice is hit", () => {
+  const day1Unknown = scoreItemDeal({
+    effectivePrice: 49.99,
+    listedPrice: 49.99,
+    couponDiscount: 0,
+    targetPrice: null,
+    inStock: true,
+    camelAtlPrice: null,
+    camelAvg90d: null,
+    median90d: 49.99,
+    lowestObserved: null,
+    observedDays: 1,
+  });
+  assert.equal(day1Unknown.tier, "unknown");
+  assert.equal(day1Unknown.effectiveMedian90d, null);
+  assert.match(day1Unknown.reasons[0] ?? "", /Building price history baseline/i);
+
+  const day1TargetHit = scoreItemDeal({
+    effectivePrice: 39.99,
+    listedPrice: 39.99,
+    couponDiscount: 0,
+    targetPrice: 45,
+    inStock: true,
+    camelAtlPrice: null,
+    camelAvg90d: null,
+    median90d: 39.99,
+    lowestObserved: null,
+    observedDays: 1,
+  });
+  assert.equal(day1TargetHit.tier, "steal");
+  assert.equal(day1TargetHit.targetHit, true);
+});

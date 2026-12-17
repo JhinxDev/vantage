@@ -52,6 +52,123 @@ test("extension parsers handle money, region detection, and cart/watchlist extra
   assert.equal(parsed.cart[0].isPrime, true);
 });
 
+test("extension parsers strip duplicated titles, Opens in a new tab, loading GIFs, and parse modern eBay Watchlist DOM", () => {
+  assert.equal(
+    parsers.sanitizeTitle(
+      "Kiprim Laser Distance Measure High Accuracy 50M...Kiprim Laser Distance Measure High Accuracy 50M Opens in a new tab",
+    ),
+    "Kiprim Laser Distance Measure High Accuracy 50M",
+  );
+  assert.equal(
+    parsers.isPlaceholderImageUrl(
+      "https://m.media-amazon.com/images/G/15/ui/loadIndicators/loading-large._CB485945341_.gif",
+    ),
+    true,
+  );
+  assert.equal(
+    parsers.isPlaceholderImageUrl("https://m.media-amazon.com/images/I/71+JkqarEyL._AC_SL1500_.jpg"),
+    false,
+  );
+
+  // Amazon cart card with nested .a-truncate-full + spinner GIF + real secondary image
+  const noisyCard = {
+    getAttribute(attr: string) {
+      if (attr === "data-asin") return "B0CB8BH6CR";
+      if (attr === "data-price") return "26.09";
+      if (attr === "data-quantity") return "1";
+      return null;
+    },
+    querySelector(sel: string) {
+      if (sel === ".sc-product-title .a-truncate-full") {
+        return { textContent: "Kiprim Laser Distance Measure 50M Opens in a new tab" };
+      }
+      if (sel.includes(".sc-product-price")) return { textContent: "$26.09" };
+      return null;
+    },
+    querySelectorAll(sel: string) {
+      if (sel === "img.sc-product-image" || sel === "img") {
+        return [
+          {
+            getAttribute: (a: string) =>
+              a === "src"
+                ? "https://m.media-amazon.com/images/G/15/ui/loadIndicators/loading-large.gif"
+                : a === "data-a-hires"
+                  ? "https://m.media-amazon.com/images/I/71+JkqarEyL._AC_SL1500_.jpg"
+                  : null,
+          },
+        ];
+      }
+      return [];
+    },
+    textContent: "Kiprim Laser Distance Measure In Stock",
+  };
+
+  const cartRes = parsers.parseAmazonCartPage(
+    {
+      querySelector(sel: string) {
+        return sel === "#sc-active-cart" ? { querySelectorAll: () => [noisyCard] } : null;
+      },
+    },
+    "www.amazon.ca",
+  );
+  assert.equal(cartRes.cart[0].title, "Kiprim Laser Distance Measure 50M");
+  assert.equal(cartRes.cart[0].imageUrl, "https://m.media-amazon.com/images/I/71+JkqarEyL._AC_SL1500_.jpg");
+
+  // Modern eBay Watchlist DOM without legacy .m-item classes (anchor walker + skip carousel)
+  const makeLink = (href: string, text: string, cardRef: Record<string, unknown>, inCarousel = false) => ({
+    textContent: text,
+    parentElement: cardRef,
+    closest: (sel: string) => (inCarousel && sel.includes("carousel") ? {} : null),
+    getAttribute: (a: string) => (a === "href" ? href : null),
+  });
+
+  const realCard: Record<string, unknown> = {
+    tagName: "DIV",
+    textContent: "Sony WH-1000XM5 Wireless Headphones C $299.99 Free shipping 12 bids",
+    parentElement: { tagName: "MAIN" },
+    querySelectorAll(sel: string) {
+      if (sel === "a[href*='/itm/']") return [realLink];
+      if (sel === "img") return [{ getAttribute: (a: string) => (a === "src" ? "https://i.ebayimg.com/images/g/demo/s-l500.jpg" : null) }];
+      return [];
+    },
+    querySelector(sel: string) {
+      if (sel.includes("title")) return { textContent: "Sony WH-1000XM5 Wireless Headphones" };
+      if (sel.includes("price")) return { textContent: "C $299.99" };
+      if (sel.includes("shipping")) return { textContent: "Free shipping" };
+      return null;
+    },
+  };
+  const realLink = makeLink("https://www.ebay.ca/itm/296123456789?itmmeta=1", "Sony WH-1000XM5", realCard);
+  const promoCard: Record<string, unknown> = { tagName: "DIV", textContent: "Promo item C $19.99" };
+  const promoLink = makeLink("https://www.ebay.ca/itm/111222333444", "Sponsored Carousel", promoCard, true);
+
+  const ebayDoc = {
+    body: { textContent: "Your Watchlist" },
+    querySelectorAll(sel: string) {
+      if (sel === "a[href*='/itm/']") return [realLink, promoLink];
+      return [];
+    },
+    querySelector(sel: string) {
+      if (sel.includes("main")) {
+        return {
+          querySelectorAll: () => [realLink, promoLink],
+        };
+      }
+      return null;
+    },
+  };
+
+  const ebayParsed = parsers.parseEbayWatchlistPage(ebayDoc, "www.ebay.ca");
+  assert.equal(ebayParsed.region, "CA");
+  assert.equal(ebayParsed.archiveMissing, true);
+  assert.equal(ebayParsed.watchlist.length, 1);
+  assert.equal(ebayParsed.watchlist[0].itemId, "296123456789");
+  assert.equal(ebayParsed.watchlist[0].listedPrice, 299.99);
+  assert.equal(ebayParsed.watchlist[0].shippingCost, 0);
+  assert.equal(ebayParsed.watchlist[0].listingType, "auction");
+  assert.equal(ebayParsed.watchlist[0].imageUrl, "https://i.ebayimg.com/images/g/demo/s-l500.jpg");
+});
+
 test("packExtension produces a valid ZIP archive containing manifest.json", () => {
   const repoRoot = resolve(import.meta.dirname, "..");
   const res = packExtension(repoRoot);

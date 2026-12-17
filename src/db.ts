@@ -3,6 +3,11 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  isPlaceholderImageUrl,
+  sanitizeImageUrl,
+  sanitizeProductTitle,
+} from "./collectors/amazon.js";
+import {
   computeEffectivePrice,
   computeHistoricalStats,
   roundMoney,
@@ -254,6 +259,31 @@ export class VantageDatabase {
     this.ensureSettingDefault("quiet_hours_enabled", "0");
     this.ensureSettingDefault("quiet_hours_start", "23:00");
     this.ensureSettingDefault("quiet_hours_end", "07:30");
+
+    this.sanitizeExistingTrackedItems();
+  }
+
+  private sanitizeExistingTrackedItems(): void {
+    const rows = this.db
+      .prepare("SELECT id, title, image_url, status FROM tracked_items")
+      .all() as Array<{ id: number; title: string; image_url: string | null; status: string }>;
+
+    for (const row of rows) {
+      const cleanedTitle = sanitizeProductTitle(row.title) || row.title;
+      const cleanedImg = sanitizeImageUrl(row.image_url);
+      const titleChanged = cleanedTitle !== row.title;
+      const imgChanged = cleanedImg !== (row.image_url ?? null);
+
+      if (titleChanged || imgChanged) {
+        this.db
+          .prepare("UPDATE tracked_items SET title = ?, image_url = ?, updated_at = ? WHERE id = ?")
+          .run(cleanedTitle, cleanedImg, nowIso(), row.id);
+      }
+
+      if (row.status === "active") {
+        this.recalculateItemScore(row.id);
+      }
+    }
   }
 
   private ensureSettingDefault(key: string, value: string): void {
@@ -474,6 +504,8 @@ export class VantageDatabase {
   upsertItem(input: UpsertTrackedItemInput): { item: TrackedItem; created: boolean } {
     const now = nowIso();
     const existing = this.getItemByExternal(input.marketplace, input.region, input.externalId);
+    const cleanedTitle = sanitizeProductTitle(input.title) || input.title;
+    const cleanedImage = sanitizeImageUrl(input.imageUrl);
     const effectivePrice = computeEffectivePrice(
       input.listedPrice,
       input.couponDiscount ?? 0,
@@ -496,8 +528,8 @@ export class VantageDatabase {
         input.externalId,
         input.bucket,
         input.url,
-        input.title,
-        input.imageUrl ?? null,
+        cleanedTitle,
+        cleanedImage,
         input.currency,
         Math.max(1, input.quantity ?? 1),
         input.listedPrice,
@@ -540,6 +572,11 @@ export class VantageDatabase {
     const nextShipping = input.shippingCost ?? existing.shippingCost;
     const nextEffective = computeEffectivePrice(nextListed, nextCoupon, nextShipping);
 
+    // Preserve valid stored image URL unless a fresh non-placeholder image arrives; clear legacy placeholders
+    const existingSafeImage =
+      existing.imageUrl && !isPlaceholderImageUrl(existing.imageUrl) ? existing.imageUrl : null;
+    const nextImageUrl = cleanedImage ?? existingSafeImage;
+
     // Preserve amazon_cart > amazon_saved priority unless explicitly moved
     const nextBucket =
       existing.bucket === "amazon_cart" && input.bucket === "manual" ? existing.bucket : input.bucket;
@@ -550,7 +587,7 @@ export class VantageDatabase {
           bucket = ?,
           url = ?,
           title = CASE WHEN ? != '' AND ? != 'Unknown Item' THEN ? ELSE title END,
-          image_url = COALESCE(?, image_url),
+          image_url = ?,
           quantity = ?,
           listed_price = ?,
           coupon_discount = ?,
@@ -574,10 +611,10 @@ export class VantageDatabase {
       .run(
         nextBucket,
         input.url,
-        input.title,
-        input.title,
-        input.title,
-        input.imageUrl ?? null,
+        cleanedTitle,
+        cleanedTitle,
+        cleanedTitle,
+        nextImageUrl,
         Math.max(1, input.quantity ?? existing.quantity),
         nextListed,
         nextCoupon,

@@ -3,18 +3,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  fetchAmazonProduct,
-  fetchCamelBaseline,
-  parseAmazonUrl,
+  sanitizeImageUrl,
+  sanitizeProductTitle,
   type FetchLike,
 } from "./collectors/amazon.js";
 import { isValidDiscordWebhookUrl, sendDiscordTestAlert } from "./collectors/discord.js";
-import { fetchEbayItem, parseEbayUrl } from "./collectors/ebay.js";
 import { getRegionConfig, normalizeRegion } from "./config.js";
 import type { UpsertTrackedItemInput, VantageDatabase } from "./db.js";
+import { createLocalMcpBackend, handleMcpRequest, type JsonRpcRequest } from "./mcp.js";
 import type { VantageScheduler } from "./scheduler.js";
 import { parseCouponText, parsePriceText } from "./scoring.js";
-import type { ItemBucket, ItemStatus, RegionCode, SensitivityPreset, TrackedItem, VantageConfig } from "./types.js";
+import type { ItemBucket, ItemStatus, SensitivityPreset, TrackedItem, VantageConfig } from "./types.js";
 import { VANTAGE_REVISION, VANTAGE_VERSION } from "./version.js";
 
 const MIME_TYPES: Record<string, string> = {
@@ -40,7 +39,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
+async function readRawJson(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -53,7 +52,11 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): P
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
-  const parsed = JSON.parse(raw);
+  return JSON.parse(raw);
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
+  const parsed = await readRawJson(req, maxBytes);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("Expected JSON object");
   }
@@ -105,6 +108,7 @@ export function createVantageServer(options: VantageServerOptions): Server {
   const extensionZipPath = resolve(
     options.extensionZipPath ?? resolve(rootDir, "dist", "extension", "vantage-extension.zip"),
   );
+  const mcpBackend = createLocalMcpBackend(db, scheduler);
   const startedAt = Date.now();
 
   return createServer(async (req, res) => {
@@ -191,170 +195,24 @@ export function createVantageServer(options: VantageServerOptions): Server {
         }
 
         const body = await readJsonBody(req);
-        const rawUrl = String(body.url ?? "").trim();
-        if (!rawUrl) {
-          sendJson(res, 400, { error: "Product URL is required" });
-          return;
-        }
-
-        const settings = db.getSettings();
-        const amazonParsed = parseAmazonUrl(rawUrl, settings.defaultRegion);
-        const ebayParsed = amazonParsed ? null : parseEbayUrl(rawUrl, settings.defaultRegion);
-
-        if (!amazonParsed && !ebayParsed) {
-          sendJson(res, 400, { error: "Only supported Amazon or eBay product URLs can be tracked" });
-          return;
-        }
-
-        const targetPrice =
-          body.targetPrice !== undefined && body.targetPrice !== null && body.targetPrice !== ""
-            ? parsePriceText(body.targetPrice as string | number)
-            : null;
-        const bucket = (String(body.bucket || "manual") as ItemBucket);
-
-        if (amazonParsed) {
-          const regionCfg = getRegionConfig(amazonParsed.region);
-          const providedTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
-          const providedPrice =
-            body.listedPrice !== undefined ? parsePriceText(body.listedPrice as string | number) : null;
-          const providedCoupon =
-            typeof body.couponText === "string"
-              ? parseCouponText(body.couponText, providedPrice)
-              : typeof body.couponDiscount === "number"
-                ? body.couponDiscount
-                : 0;
-
-          let title = providedTitle ?? `Amazon Item ${amazonParsed.asin}`;
-          let imageUrl = typeof body.imageUrl === "string" ? body.imageUrl : null;
-          let listedPrice = providedPrice;
-          let couponDiscount = providedCoupon;
-          let couponText = typeof body.couponText === "string" ? body.couponText : null;
-          let inStock = body.inStock !== false;
-          let isPrime = Boolean(body.isPrime);
-          let freshness: UpsertTrackedItemInput["freshnessStatus"] =
-            providedPrice !== null ? "extension_sync" : "baseline_only";
-          let snapshotSource: UpsertTrackedItemInput["snapshotSource"] =
-            providedPrice !== null ? "extension" : "manual";
-
-          if (providedPrice === null) {
-            const check = await fetchAmazonProduct(amazonParsed.asin, amazonParsed.region, fetchImpl);
-            if (check.status === "ok") {
-              title = check.title ?? title;
-              imageUrl = check.imageUrl ?? imageUrl;
-              listedPrice = check.listedPrice;
-              couponDiscount = check.couponDiscount;
-              couponText = check.couponText;
-              inStock = check.inStock;
-              isPrime = check.isPrime;
-              freshness = "live_check";
-              snapshotSource = "live_check";
-            } else if (check.status === "throttled") {
-              freshness = "throttled";
-            }
-          }
-
-          const baseline = await fetchCamelBaseline(amazonParsed.asin, amazonParsed.region, fetchImpl);
-          if (baseline.title && title.startsWith("Amazon Item ")) {
-            title = baseline.title;
-          }
-
-          const upsertRes = db.upsertItem({
-            marketplace: "amazon",
-            region: amazonParsed.region,
-            externalId: amazonParsed.asin,
-            bucket,
-            url: amazonParsed.canonicalUrl,
-            title,
-            imageUrl,
-            currency: regionCfg.currency,
-            quantity: typeof body.quantity === "number" ? body.quantity : 1,
-            listedPrice,
-            couponDiscount,
-            couponText,
-            shippingCost: typeof body.shippingCost === "number" ? body.shippingCost : 0,
-            inStock,
-            isPrime,
-            freshnessStatus: freshness,
-            snapshotSource,
-            camelAtlPrice: baseline.camelAtlPrice,
-            camelAvg90d: baseline.camelAvg90d,
-          });
-
-          const finalItem =
-            targetPrice !== null
-              ? (db.patchItem(upsertRes.item.id, { targetPrice }) ?? upsertRes.item)
-              : upsertRes.item;
-
-          await scheduler.evaluateAndNotifyItem(finalItem);
-          sendJson(res, upsertRes.created ? 201 : 200, { item: db.getItemById(finalItem.id) });
-          return;
-        }
-
-        // eBay item
-        const parsed = ebayParsed!;
-        const regionCfg = getRegionConfig(parsed.region);
-        const providedTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
-        const providedPrice =
-          body.listedPrice !== undefined ? parsePriceText(body.listedPrice as string | number) : null;
-
-        let title = providedTitle ?? `eBay Item ${parsed.itemId}`;
-        let imageUrl = typeof body.imageUrl === "string" ? body.imageUrl : null;
-        let listedPrice = providedPrice;
-        let shippingCost =
-          body.shippingCost !== undefined ? (parsePriceText(body.shippingCost as string | number) ?? 0) : 0;
-        let inStock = body.inStock !== false;
-        let listingType: "fixed" | "auction" | "unknown" =
-          body.listingType === "auction" ? "auction" : body.listingType === "fixed" ? "fixed" : "unknown";
-        let auctionEndsAt = typeof body.auctionEndsAt === "string" ? body.auctionEndsAt : null;
-        let freshness: UpsertTrackedItemInput["freshnessStatus"] =
-          providedPrice !== null ? "extension_sync" : "baseline_only";
-        let snapshotSource: UpsertTrackedItemInput["snapshotSource"] =
-          providedPrice !== null ? "extension" : "manual";
-
-        if (providedPrice === null) {
-          const check = await fetchEbayItem(parsed.itemId, parsed.region, fetchImpl);
-          if (check.status === "ok") {
-            title = check.title ?? title;
-            imageUrl = check.imageUrl ?? imageUrl;
-            listedPrice = check.listedPrice;
-            shippingCost = check.shippingCost;
-            inStock = check.inStock;
-            listingType = check.listingType;
-            auctionEndsAt = check.auctionEndsAt;
-            freshness = "live_check";
-            snapshotSource = "live_check";
-          } else if (check.status === "throttled") {
-            freshness = "throttled";
-          }
-        }
-
-        const upsertRes = db.upsertItem({
-          marketplace: "ebay",
-          region: parsed.region,
-          externalId: parsed.itemId,
-          bucket,
-          url: parsed.canonicalUrl,
-          title,
-          imageUrl,
-          currency: regionCfg.currency,
-          quantity: 1,
-          listedPrice,
-          couponDiscount: 0,
-          shippingCost,
-          inStock,
-          listingType,
-          auctionEndsAt,
-          freshnessStatus: freshness,
-          snapshotSource,
+        const tracked = await scheduler.trackUrl({
+          url: String(body.url ?? ""),
+          bucket: (body.bucket ? String(body.bucket) : "manual") as ItemBucket,
+          targetPrice: body.targetPrice as string | number | null | undefined,
+          title: typeof body.title === "string" ? body.title : null,
+          imageUrl: typeof body.imageUrl === "string" ? body.imageUrl : null,
+          listedPrice: body.listedPrice as string | number | null | undefined,
+          couponText: typeof body.couponText === "string" ? body.couponText : null,
+          couponDiscount: typeof body.couponDiscount === "number" ? body.couponDiscount : undefined,
+          quantity: typeof body.quantity === "number" ? body.quantity : undefined,
+          shippingCost: body.shippingCost as string | number | undefined,
+          inStock: body.inStock !== false,
+          isPrime: Boolean(body.isPrime),
+          listingType:
+            body.listingType === "auction" ? "auction" : body.listingType === "fixed" ? "fixed" : undefined,
+          auctionEndsAt: typeof body.auctionEndsAt === "string" ? body.auctionEndsAt : null,
         });
-
-        const finalItem =
-          targetPrice !== null
-            ? (db.patchItem(upsertRes.item.id, { targetPrice }) ?? upsertRes.item)
-            : upsertRes.item;
-
-        await scheduler.evaluateAndNotifyItem(finalItem);
-        sendJson(res, upsertRes.created ? 201 : 200, { item: db.getItemById(finalItem.id) });
+        sendJson(res, tracked.created ? 201 : 200, { item: tracked.item });
         return;
       }
 
@@ -490,8 +348,8 @@ export function createVantageServer(options: VantageServerOptions): Server {
             url: typeof raw.url === "string" && raw.url.startsWith("http")
               ? raw.url
               : `https://${itemCfg.amazonDomain}/dp/${asin}`,
-            title: String(raw.title || `Amazon Item ${asin}`).trim(),
-            imageUrl: typeof raw.imageUrl === "string" ? raw.imageUrl : null,
+            title: sanitizeProductTitle(String(raw.title || `Amazon Item ${asin}`)) || `Amazon Item ${asin}`,
+            imageUrl: sanitizeImageUrl(typeof raw.imageUrl === "string" ? raw.imageUrl : null),
             currency: typeof raw.currency === "string" ? raw.currency : itemCfg.currency || regionCfg.currency,
             quantity: typeof raw.quantity === "number" && raw.quantity > 0 ? Math.round(raw.quantity) : 1,
             listedPrice,
@@ -588,8 +446,8 @@ export function createVantageServer(options: VantageServerOptions): Server {
             url: typeof raw.url === "string" && raw.url.startsWith("http")
               ? raw.url
               : `https://${cfg.ebayDomain}/itm/${itemId}`,
-            title: String(raw.title || `eBay Item ${itemId}`).trim(),
-            imageUrl: typeof raw.imageUrl === "string" ? raw.imageUrl : null,
+            title: sanitizeProductTitle(String(raw.title || `eBay Item ${itemId}`)) || `eBay Item ${itemId}`,
+            imageUrl: sanitizeImageUrl(typeof raw.imageUrl === "string" ? raw.imageUrl : null),
             currency: typeof raw.currency === "string" ? raw.currency : cfg.currency,
             quantity: 1,
             listedPrice,
@@ -749,49 +607,12 @@ export function createVantageServer(options: VantageServerOptions): Server {
           sendJson(res, 400, { error: "Invalid deal status" });
           return;
         }
-        const deal = db.patchRadarDealStatus(dealId, nextStatus);
-        if (!deal) {
+        const triage = scheduler.triageRadarDeal(dealId, nextStatus);
+        if (!triage) {
           sendJson(res, 404, { error: "Radar deal not found" });
           return;
         }
-
-        let trackedItem = null;
-        if (nextStatus === "tracked") {
-          const settings = db.getSettings();
-          let amazonParsed = parseAmazonUrl(deal.url, settings.defaultRegion);
-          if (!amazonParsed) {
-            const camelAsin = deal.url.match(/camelcamelcamel\.com\/product\/([A-Z0-9]{10})/i);
-            if (camelAsin) {
-              const hostMatch = deal.url.match(/^https?:\/\/([a-z]{2})\.camelcamelcamel\.com/i);
-              const region = normalizeRegion(hostMatch?.[1], settings.defaultRegion);
-              const cfg = getRegionConfig(region);
-              amazonParsed = {
-                asin: camelAsin[1].toUpperCase(),
-                region,
-                canonicalUrl: `https://${cfg.amazonDomain}/dp/${camelAsin[1].toUpperCase()}`,
-              };
-            }
-          }
-          const ebayParsed = amazonParsed ? null : parseEbayUrl(deal.url, settings.defaultRegion);
-          if (amazonParsed || ebayParsed) {
-            const parsed = amazonParsed ?? ebayParsed!;
-            const isAmazon = Boolean(amazonParsed);
-            trackedItem = db.upsertItem({
-              marketplace: isAmazon ? "amazon" : "ebay",
-              region: parsed.region,
-              externalId: amazonParsed ? amazonParsed.asin : ebayParsed!.itemId,
-              bucket: "manual",
-              url: parsed.canonicalUrl,
-              title: deal.title,
-              imageUrl: deal.imageUrl,
-              currency: deal.currency,
-              listedPrice: deal.price,
-              freshnessStatus: "baseline_only",
-              snapshotSource: "manual",
-            }).item;
-          }
-        }
-        sendJson(res, 200, { deal, trackedItem });
+        sendJson(res, 200, triage);
         return;
       }
 
@@ -881,6 +702,68 @@ export function createVantageServer(options: VantageServerOptions): Server {
           settings: db.getSettings(),
         });
         return;
+      }
+
+      // Streamable HTTP MCP Endpoint
+      if (pathname === "/mcp") {
+        if (process.env.VANTAGE_MCP_REQUIRE_AUTH === "true") {
+          const token = extractBearerToken(req);
+          if (!db.verifyApiToken(token)) {
+            sendJson(res, 401, { error: "Invalid or missing Bearer API token" });
+            return;
+          }
+        }
+
+        if (method === "DELETE") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        if (method === "GET") {
+          sendJson(res, 405, {
+            error: "Use POST /mcp with JSON-RPC 2.0 payloads for Streamable HTTP MCP.",
+          });
+          return;
+        }
+
+        if (method === "POST") {
+          let payload: unknown;
+          try {
+            payload = await readRawJson(req);
+          } catch (error) {
+            sendJson(res, 400, {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: error instanceof Error ? error.message : String(error) },
+            });
+            return;
+          }
+
+          if (Array.isArray(payload)) {
+            const replies: unknown[] = [];
+            for (const entry of payload) {
+              const reply = await handleMcpRequest(mcpBackend, entry as JsonRpcRequest);
+              if (reply !== null) replies.push(reply);
+            }
+            if (replies.length === 0) {
+              res.writeHead(202);
+              res.end();
+              return;
+            }
+            sendJson(res, 200, replies);
+            return;
+          }
+
+          const reply = await handleMcpRequest(mcpBackend, payload as JsonRpcRequest);
+          if (reply === null) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          sendJson(res, 200, reply);
+          return;
+        }
       }
 
       // Unknown API route
