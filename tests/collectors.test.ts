@@ -126,3 +126,42 @@ test("Radar RSS & Atom parsers and rule matching filter keywords, excludes, and 
   assert.equal(matched.length, 2);
   assert.ok(matched.every((m) => !m.candidate.title.toLowerCase().includes("refurbished")));
 });
+
+test("parseAmazonProductHtml and parseEbayItemHtml ignore embedded script i18n unavailability strings", () => {
+  const amazonInStockWithJsStrings = `
+    <html>
+      <span id="productTitle">Kiprim Laser Distance Measure 50M</span>
+      <div id="corePriceDisplay_desktop_feature_div"><span class="a-offscreen">$26.09</span></div>
+      <div id="availability"><span>In Stock</span></div>
+      <script>
+        var cfg = {"a11ySizeUnavailabilityText":", currently unavailable in the selected colour"};
+      </script>
+    </html>
+  `;
+  const parsedAmzInStock = parseAmazonProductHtml(amazonInStockWithJsStrings);
+  assert.equal(parsedAmzInStock.status, "ok");
+  assert.equal(parsedAmzInStock.listedPrice, 26.09);
+  assert.equal(parsedAmzInStock.inStock, true);
+
+  const amazonActuallyOos = `
+    <html>
+      <span id="productTitle">Outdated Widget</span>
+      <div id="availability"><span>Currently unavailable. We don't know when or if this item will be back in stock.</span></div>
+    </html>
+  `;
+  const parsedAmzOos = parseAmazonProductHtml(amazonActuallyOos);
+  assert.equal(parsedAmzOos.status, "ok");
+  assert.equal(parsedAmzOos.inStock, false);
+
+  const ebayInStockWithJsStrings = `
+    <html>
+      <script type="application/ld+json">
+        {"@type":"Product","name":"Monitor Arm","offers":{"price":"89.99","availability":"https://schema.org/InStock"}}
+      </script>
+      <script>window.__i18n = {"oos": "Out of stock"};</script>
+    </html>
+  `;
+  const parsedEbay = parseEbayItemHtml(ebayInStockWithJsStrings);
+  assert.equal(parsedEbay.status, "ok");
+  assert.equal(parsedEbay.inStock, true);
+});

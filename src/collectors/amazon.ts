@@ -232,8 +232,6 @@ export function parseAmazonProductHtml(html: string): AmazonProductCheckResult {
     }
   }
 
-  const outOfStock = /Currently unavailable|We don't know when or if this item will be back in stock/i.test(html);
-
   const priceCandidates = [
     html.match(/class=["'][^"']*apexPriceToPay[^"']*["'][\s\S]*?<span[^>]*class=["']a-offscreen["'][^>]*>([^<]+)<\/span>/i),
     html.match(/id=["']corePriceDisplay_desktop_feature_div["'][\s\S]*?<span[^>]*class=["']a-offscreen["'][^>]*>([^<]+)<\/span>/i),
@@ -251,6 +249,37 @@ export function parseAmazonProductHtml(html: string): AmazonProductCheckResult {
       listedPrice = parsePriceText(candidate[1]);
     }
     if (listedPrice !== null && listedPrice > 0) break;
+  }
+
+  const availMatch = html.match(/id=["'](?:availability|outOfStock)["'][^>]*>/i);
+  let availabilityText = "";
+  if (availMatch && availMatch.index !== undefined) {
+    const start = availMatch.index + availMatch[0].length;
+    availabilityText = html
+      .slice(start, start + 1500)
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 220);
+  }
+
+  let outOfStock = false;
+  if (availabilityText) {
+    outOfStock =
+      /currently unavailable|temporarily out of stock|we don't know when or if this item will be back in stock/i.test(
+        availabilityText,
+      );
+  } else if (listedPrice === null) {
+    const visibleHtml = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ");
+    outOfStock =
+      /we don't know when or if this item will be back in stock|currently unavailable\./i.test(
+        visibleHtml,
+      );
   }
 
   const couponMatch =
