@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-16
+
+### Fixed
+- **Companion Extension Popup Persistence:** Persist Server URL and API token drafts on input and save final credentials to `chrome.storage.local` *before* invoking `chrome.permissions.request()` so Chrome/Edge closing the popup on the permission prompt never wipes saved settings.
+- **Bearer Token Verification Endpoint:** Added `GET /api/sync/verify` so the companion extension popup verifies both server reachability and API token validity immediately on open and save.
+
 ## 0.1.0 - 2026-12-16
 
 ### Added

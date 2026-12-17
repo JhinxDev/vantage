@@ -81,6 +81,16 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
     const tokenRes = await fetch(`${baseUrl}/api/settings/token`, { method: "POST" }).then((r) => r.json());
     assert.ok(tokenRes.token.startsWith("vtg_"));
 
+    const verifyBad = await fetch(`${baseUrl}/api/sync/verify`, {
+      headers: { authorization: "Bearer wrong_token" },
+    });
+    assert.equal(verifyBad.status, 401);
+
+    const verifyOk = await fetch(`${baseUrl}/api/sync/verify`, {
+      headers: { authorization: `Bearer ${tokenRes.token}` },
+    }).then((r) => r.json());
+    assert.equal(verifyOk.ok, true);
+
     // 4. Sync Amazon Cart via Bearer token -> should bootstrap Camel baseline ($140 ATL / $210 avg) & fire Discord steal alert at $134.99
     const syncRes = await fetch(`${baseUrl}/api/sync/amazon`, {
       method: "POST",

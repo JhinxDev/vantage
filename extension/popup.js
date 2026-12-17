@@ -11,34 +11,92 @@ function setFeedback(text, kind) {
   feedback.className = `feedback${kind ? ` ${kind}` : ""}`;
 }
 
-async function testConnection(serverUrl) {
-  if (!serverUrl) return false;
+function setStatusPill(text, variant) {
+  statusPill.textContent = text;
+  statusPill.className = `pill ${variant}`;
+}
+
+async function persistDrafts() {
+  try {
+    await chrome.storage.local.set({
+      draftServerUrl: serverInput.value.trim(),
+      draftApiToken: tokenInput.value.trim(),
+    });
+  } catch {
+    // Ignore storage errors while typing
+  }
+}
+
+serverInput.addEventListener("input", () => {
+  void persistDrafts();
+});
+
+tokenInput.addEventListener("input", () => {
+  void persistDrafts();
+});
+
+async function testConnection(serverUrl, apiToken) {
+  if (!serverUrl) {
+    setStatusPill("Not connected", "pill-muted");
+    return { reachable: false, tokenValid: false };
+  }
   try {
     const res = await fetch(`${serverUrl}/api/health`);
-    if (!res.ok) return false;
-    const data = await res.json();
-    if (data && data.status === "ok") {
-      statusPill.textContent = `v${data.version || "0.1"}`;
-      statusPill.className = "pill pill-ok";
-      return true;
+    if (!res.ok) {
+      setStatusPill("Offline", "pill-muted");
+      return { reachable: false, tokenValid: false };
     }
+    const data = await res.json();
+    if (!data || data.status !== "ok") {
+      setStatusPill("Offline", "pill-muted");
+      return { reachable: false, tokenValid: false };
+    }
+
+    if (!apiToken) {
+      setStatusPill("Token missing", "pill-warn");
+      return { reachable: true, tokenValid: false };
+    }
+
+    const verifyRes = await fetch(`${serverUrl}/api/sync/verify`, {
+      headers: { authorization: `Bearer ${apiToken}` },
+    });
+    if (verifyRes.ok) {
+      setStatusPill(`Connected · v${data.version || "0.1.1"}`, "pill-ok");
+      return { reachable: true, tokenValid: true };
+    }
+    if (verifyRes.status === 401) {
+      setStatusPill("Token invalid", "pill-warn");
+      return { reachable: true, tokenValid: false };
+    }
+    setStatusPill(`v${data.version || "0.1.1"}`, "pill-ok");
+    return { reachable: true, tokenValid: true };
   } catch {
-    // Ignore
+    setStatusPill("Offline", "pill-muted");
+    return { reachable: false, tokenValid: false };
   }
-  statusPill.textContent = "Offline";
-  statusPill.className = "pill pill-muted";
-  return false;
 }
 
 async function init() {
-  const stored = await chrome.storage.local.get(["serverUrl", "apiToken", "lastSync"]);
-  if (stored.serverUrl) serverInput.value = stored.serverUrl;
-  if (stored.apiToken) tokenInput.value = stored.apiToken;
+  const stored = await chrome.storage.local.get([
+    "serverUrl",
+    "apiToken",
+    "draftServerUrl",
+    "draftApiToken",
+    "lastSync",
+  ]);
+  const initialUrl = stored.serverUrl || stored.draftServerUrl || "";
+  const initialToken = stored.apiToken || stored.draftApiToken || "";
+  if (initialUrl) serverInput.value = initialUrl;
+  if (initialToken) tokenInput.value = initialToken;
+
   if (stored.lastSync && stored.lastSync.summary) {
     lastSyncText.textContent = `${stored.lastSync.summary} (${new Date(stored.lastSync.at).toLocaleString()})`;
   }
   if (stored.serverUrl) {
-    await testConnection(stored.serverUrl);
+    const result = await testConnection(stored.serverUrl, stored.apiToken);
+    if (result.reachable && !result.tokenValid && stored.apiToken) {
+      setFeedback("Server reached, but the API token did not match. Generate a fresh token in Extension & Sync.", "err");
+    }
   }
 }
 
@@ -58,16 +116,34 @@ saveBtn.addEventListener("click", async () => {
     return;
   }
 
+  // Persist credentials BEFORE requesting host permission because Edge/Chrome
+  // closes the extension popup immediately when showing the permission prompt.
+  await chrome.storage.local.set({
+    serverUrl: parsed.origin,
+    apiToken: token,
+    draftServerUrl: parsed.origin,
+    draftApiToken: token,
+  });
+
   const originPattern = `${parsed.origin}/*`;
-  const granted = await chrome.permissions.request({ origins: [originPattern] });
-  if (!granted) {
-    setFeedback("Host permission was declined for your Vantage server.", "err");
-    return;
+  const alreadyGranted = await chrome.permissions.contains({ origins: [originPattern] });
+  if (!alreadyGranted) {
+    setFeedback("Saved. Click Allow in the browser prompt, then reopen the popup.", "ok");
+    const granted = await chrome.permissions.request({ origins: [originPattern] });
+    if (!granted) {
+      setFeedback("Saved settings, but host permission was declined.", "err");
+      return;
+    }
   }
 
-  await chrome.storage.local.set({ serverUrl: parsed.origin, apiToken: token });
-  const ok = await testConnection(parsed.origin);
-  setFeedback(ok ? "Connected and saved!" : "Saved settings, but /api/health did not respond.", ok ? "ok" : "err");
+  const check = await testConnection(parsed.origin, token);
+  if (check.reachable && check.tokenValid) {
+    setFeedback("Connected and verified!", "ok");
+  } else if (check.reachable) {
+    setFeedback("Saved, but the API token was rejected (401). Copy the current token from Extension & Sync.", "err");
+  } else {
+    setFeedback("Saved settings, but /api/health did not respond.", "err");
+  }
 });
 
 syncBtn.addEventListener("click", async () => {
