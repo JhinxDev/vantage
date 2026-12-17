@@ -17,6 +17,7 @@ Most price trackers either require handing your retail session cookies to a serv
 - **Anti-mediocre alert gating:** Defaults to **Strict (Steals Only)**—alerting Discord only on a Custom Target Price hit, a New All-Time Low, within 3% of All-Time Low paired with >=15% off the 90-day median, or >=25% off the 90-day median.
 - **$0/mo hybrid intelligence:** Tracks granular price, coupon, and shipping history in SQLite, bootstraps historical lows and averages from public trackers (CamelCamelCamel), and passively refreshes prices while you browse.
 - **Keyword Deal Radar:** Polls RedFlagDeals Hot Deals, CamelCamelCamel Top Drops, and eBay search feeds against your custom keyword rules.
+- **Built-in MCP Server:** Exposes 14 clean AI agent tools over Streamable HTTP (`/mcp`) and local stdio (`vantage mcp`).
 - **Multi-region ready:** Supports `CA` (`amazon.ca` / `ebay.ca`), `US` (`amazon.com` / `ebay.com`), `UK` (`amazon.co.uk` / `ebay.co.uk`), `DE`, and `FR`.
 
 ---
@@ -97,6 +98,47 @@ To prevent alert fatigue, Vantage enforces a **7-day cooldown** per item (custom
 
 ---
 
+## MCP Server (AI Agent Integration)
+
+Vantage ships a zero-dependency **Model Context Protocol (MCP)** server so coding agents and assistants (Antigravity, Claude, Codex, Cursor) can inspect your cart/watchlist, track URLs, configure Deal Radar rules, and query Discord alert history directly.
+
+### Option A: Streamable HTTP (`/mcp`)
+
+Point any MCP client with Streamable HTTP support to your running Vantage server:
+
+```json
+{
+  "mcpServers": {
+    "vantage": {
+      "url": "https://deals.example.com/mcp"
+    }
+  }
+}
+```
+
+Set `VANTAGE_MCP_REQUIRE_AUTH=true` on the server if you want `/mcp` to require an `Authorization: Bearer vtg_...` header using your Extension API token.
+
+### Option B: Stdio (`vantage mcp` / Remote Proxy)
+
+```json
+{
+  "mcpServers": {
+    "vantage": {
+      "command": "node",
+      "args": ["/path/to/vantage/dist/server/cli.js", "mcp", "--url", "https://deals.example.com"]
+    }
+  }
+}
+```
+
+Omit `--url` to operate directly against your local `VANTAGE_DATA_DIR` SQLite database (`npm run mcp`).
+
+### Exposed MCP Tools
+
+`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
+
+---
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -108,6 +150,7 @@ To prevent alert fatigue, Vantage enforces a **7-day cooldown** per item (custom
 | `VANTAGE_DEFAULT_CURRENCY` | `CAD` | Default currency code (`CAD`, `USD`, `GBP`, `EUR`) |
 | `VANTAGE_CHECK_INTERVAL_MINUTES` | `240` | Background price refresh cadence in minutes |
 | `VANTAGE_RADAR_INTERVAL_MINUTES` | `45` | Keyword Deal Radar scan cadence in minutes |
+| `VANTAGE_MCP_REQUIRE_AUTH` | `false` | Require `Bearer` API token on `/mcp` requests when `true` |
 | `VANTAGE_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
 | `TZ` | `UTC` | Container timezone used for quiet hours and logs |
 | `EBAY_CLIENT_ID` | *(optional)* | Optional eBay Browse API client ID for higher-fidelity eBay lookups |

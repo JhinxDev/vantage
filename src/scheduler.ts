@@ -1,21 +1,31 @@
 import {
   fetchAmazonProduct,
   fetchCamelBaseline,
+  parseAmazonUrl,
+  sanitizeImageUrl,
+  sanitizeProductTitle,
   type FetchLike,
 } from "./collectors/amazon.js";
 import {
   sendDiscordDealAlert,
   sendDiscordRadarAlert,
 } from "./collectors/discord.js";
-import { fetchEbayItem } from "./collectors/ebay.js";
+import { fetchEbayItem, parseEbayUrl } from "./collectors/ebay.js";
 import {
   fetchCamelTopDrops,
   fetchRedFlagDeals,
   matchRadarRules,
 } from "./collectors/radar.js";
-import type { VantageDatabase } from "./db.js";
-import { computeHistoricalStats, evaluateAlertDecision, scoreItemDeal } from "./scoring.js";
-import type { RadarDeal, TrackedItem, VantageConfig } from "./types.js";
+import { getRegionConfig, normalizeRegion } from "./config.js";
+import type { UpsertTrackedItemInput, VantageDatabase } from "./db.js";
+import {
+  computeHistoricalStats,
+  evaluateAlertDecision,
+  parseCouponText,
+  parsePriceText,
+  scoreItemDeal,
+} from "./scoring.js";
+import type { ItemBucket, RadarDeal, TrackedItem, VantageConfig } from "./types.js";
 
 export class VantageScheduler {
   private readonly db: VantageDatabase;
@@ -75,6 +85,246 @@ export class VantageScheduler {
       );
     }
     return item;
+  }
+
+  async trackUrl(input: {
+    url: string;
+    bucket?: ItemBucket;
+    targetPrice?: number | string | null;
+    title?: string | null;
+    imageUrl?: string | null;
+    listedPrice?: number | string | null;
+    couponText?: string | null;
+    couponDiscount?: number;
+    quantity?: number;
+    shippingCost?: number | string;
+    inStock?: boolean;
+    isPrime?: boolean;
+    listingType?: "fixed" | "auction" | "unknown";
+    auctionEndsAt?: string | null;
+  }): Promise<{ created: boolean; item: TrackedItem }> {
+    const rawUrl = String(input.url ?? "").trim();
+    if (!rawUrl) {
+      throw new Error("Product URL is required");
+    }
+
+    const settings = this.db.getSettings();
+    const amazonParsed = parseAmazonUrl(rawUrl, settings.defaultRegion);
+    const ebayParsed = amazonParsed ? null : parseEbayUrl(rawUrl, settings.defaultRegion);
+    if (!amazonParsed && !ebayParsed) {
+      throw new Error("Only supported Amazon or eBay product URLs can be tracked");
+    }
+
+    const targetPrice =
+      input.targetPrice !== undefined && input.targetPrice !== null && input.targetPrice !== ""
+        ? parsePriceText(input.targetPrice)
+        : null;
+    const bucket: ItemBucket = input.bucket ?? "manual";
+
+    if (amazonParsed) {
+      const regionCfg = getRegionConfig(amazonParsed.region);
+      const cleanProvidedTitle =
+        typeof input.title === "string" && sanitizeProductTitle(input.title)
+          ? sanitizeProductTitle(input.title)
+          : null;
+      const providedPrice =
+        input.listedPrice !== undefined && input.listedPrice !== null
+          ? parsePriceText(input.listedPrice)
+          : null;
+      const providedCoupon =
+        typeof input.couponText === "string"
+          ? parseCouponText(input.couponText, providedPrice)
+          : typeof input.couponDiscount === "number"
+            ? input.couponDiscount
+            : 0;
+
+      let title = cleanProvidedTitle ?? `Amazon Item ${amazonParsed.asin}`;
+      let imageUrl = sanitizeImageUrl(typeof input.imageUrl === "string" ? input.imageUrl : null);
+      let listedPrice = providedPrice;
+      let couponDiscount = providedCoupon;
+      let couponText = typeof input.couponText === "string" ? input.couponText : null;
+      let inStock = input.inStock !== false;
+      let isPrime = Boolean(input.isPrime);
+      let freshness: UpsertTrackedItemInput["freshnessStatus"] =
+        providedPrice !== null ? "extension_sync" : "baseline_only";
+      let snapshotSource: UpsertTrackedItemInput["snapshotSource"] =
+        providedPrice !== null ? "extension" : "manual";
+
+      if (providedPrice === null) {
+        const check = await fetchAmazonProduct(amazonParsed.asin, amazonParsed.region, this.fetchImpl);
+        if (check.status === "ok") {
+          title = check.title ?? title;
+          imageUrl = check.imageUrl ?? imageUrl;
+          listedPrice = check.listedPrice;
+          couponDiscount = check.couponDiscount;
+          couponText = check.couponText;
+          inStock = check.inStock;
+          isPrime = check.isPrime;
+          freshness = "live_check";
+          snapshotSource = "live_check";
+        } else if (check.status === "throttled") {
+          freshness = "throttled";
+        }
+      }
+
+      const baseline = await fetchCamelBaseline(amazonParsed.asin, amazonParsed.region, this.fetchImpl);
+      if (baseline.title && title.startsWith("Amazon Item ")) {
+        title = sanitizeProductTitle(baseline.title) || baseline.title;
+      }
+
+      const upsertRes = this.db.upsertItem({
+        marketplace: "amazon",
+        region: amazonParsed.region,
+        externalId: amazonParsed.asin,
+        bucket,
+        url: amazonParsed.canonicalUrl,
+        title,
+        imageUrl,
+        currency: regionCfg.currency,
+        quantity: typeof input.quantity === "number" ? input.quantity : 1,
+        listedPrice,
+        couponDiscount,
+        couponText,
+        shippingCost:
+          input.shippingCost !== undefined ? (parsePriceText(input.shippingCost) ?? 0) : 0,
+        inStock,
+        isPrime,
+        freshnessStatus: freshness,
+        snapshotSource,
+        camelAtlPrice: baseline.camelAtlPrice,
+        camelAvg90d: baseline.camelAvg90d,
+      });
+
+      const finalItem =
+        targetPrice !== null
+          ? (this.db.patchItem(upsertRes.item.id, { targetPrice }) ?? upsertRes.item)
+          : upsertRes.item;
+
+      await this.evaluateAndNotifyItem(finalItem);
+      return {
+        created: upsertRes.created,
+        item: this.db.getItemById(finalItem.id) ?? finalItem,
+      };
+    }
+
+    const parsed = ebayParsed!;
+    const regionCfg = getRegionConfig(parsed.region);
+    const cleanProvidedTitle =
+      typeof input.title === "string" && sanitizeProductTitle(input.title)
+        ? sanitizeProductTitle(input.title)
+        : null;
+    const providedPrice =
+      input.listedPrice !== undefined && input.listedPrice !== null
+        ? parsePriceText(input.listedPrice)
+        : null;
+
+    let title = cleanProvidedTitle ?? `eBay Item ${parsed.itemId}`;
+    let imageUrl = sanitizeImageUrl(typeof input.imageUrl === "string" ? input.imageUrl : null);
+    let listedPrice = providedPrice;
+    let shippingCost =
+      input.shippingCost !== undefined ? (parsePriceText(input.shippingCost) ?? 0) : 0;
+    let inStock = input.inStock !== false;
+    let listingType: "fixed" | "auction" | "unknown" = input.listingType ?? "unknown";
+    let auctionEndsAt = typeof input.auctionEndsAt === "string" ? input.auctionEndsAt : null;
+    let freshness: UpsertTrackedItemInput["freshnessStatus"] =
+      providedPrice !== null ? "extension_sync" : "baseline_only";
+    let snapshotSource: UpsertTrackedItemInput["snapshotSource"] =
+      providedPrice !== null ? "extension" : "manual";
+
+    if (providedPrice === null) {
+      const check = await fetchEbayItem(parsed.itemId, parsed.region, this.fetchImpl);
+      if (check.status === "ok") {
+        title = check.title ?? title;
+        imageUrl = check.imageUrl ?? imageUrl;
+        listedPrice = check.listedPrice;
+        shippingCost = check.shippingCost;
+        inStock = check.inStock;
+        listingType = check.listingType;
+        auctionEndsAt = check.auctionEndsAt;
+        freshness = "live_check";
+        snapshotSource = "live_check";
+      } else if (check.status === "throttled") {
+        freshness = "throttled";
+      }
+    }
+
+    const upsertRes = this.db.upsertItem({
+      marketplace: "ebay",
+      region: parsed.region,
+      externalId: parsed.itemId,
+      bucket,
+      url: parsed.canonicalUrl,
+      title,
+      imageUrl,
+      currency: regionCfg.currency,
+      quantity: 1,
+      listedPrice,
+      couponDiscount: 0,
+      shippingCost,
+      inStock,
+      listingType,
+      auctionEndsAt,
+      freshnessStatus: freshness,
+      snapshotSource,
+    });
+
+    const finalItem =
+      targetPrice !== null
+        ? (this.db.patchItem(upsertRes.item.id, { targetPrice }) ?? upsertRes.item)
+        : upsertRes.item;
+
+    await this.evaluateAndNotifyItem(finalItem);
+    return {
+      created: upsertRes.created,
+      item: this.db.getItemById(finalItem.id) ?? finalItem,
+    };
+  }
+
+  triageRadarDeal(
+    dealId: number,
+    nextStatus: RadarDeal["status"],
+  ): { deal: RadarDeal; trackedItem: TrackedItem | null } | null {
+    const deal = this.db.patchRadarDealStatus(dealId, nextStatus);
+    if (!deal) return null;
+
+    let trackedItem: TrackedItem | null = null;
+    if (nextStatus === "tracked") {
+      const settings = this.db.getSettings();
+      let amazonParsed = parseAmazonUrl(deal.url, settings.defaultRegion);
+      if (!amazonParsed) {
+        const camelAsin = deal.url.match(/camelcamelcamel\.com\/product\/([A-Z0-9]{10})/i);
+        if (camelAsin) {
+          const hostMatch = deal.url.match(/^https?:\/\/([a-z]{2})\.camelcamelcamel\.com/i);
+          const region = normalizeRegion(hostMatch?.[1], settings.defaultRegion);
+          const cfg = getRegionConfig(region);
+          amazonParsed = {
+            asin: camelAsin[1].toUpperCase(),
+            region,
+            canonicalUrl: `https://${cfg.amazonDomain}/dp/${camelAsin[1].toUpperCase()}`,
+          };
+        }
+      }
+      const ebayParsed = amazonParsed ? null : parseEbayUrl(deal.url, settings.defaultRegion);
+      if (amazonParsed || ebayParsed) {
+        const parsed = amazonParsed ?? ebayParsed!;
+        const isAmazon = Boolean(amazonParsed);
+        trackedItem = this.db.upsertItem({
+          marketplace: isAmazon ? "amazon" : "ebay",
+          region: parsed.region,
+          externalId: amazonParsed ? amazonParsed.asin : ebayParsed!.itemId,
+          bucket: "manual",
+          url: parsed.canonicalUrl,
+          title: deal.title,
+          imageUrl: deal.imageUrl,
+          currency: deal.currency,
+          listedPrice: deal.price,
+          freshnessStatus: "baseline_only",
+          snapshotSource: "manual",
+        }).item;
+      }
+    }
+
+    return { deal, trackedItem };
   }
 
   async evaluateAndNotifyItem(item: TrackedItem): Promise<boolean> {

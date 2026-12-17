@@ -1,7 +1,7 @@
 import { getRegionConfig, regionFromHostname } from "../config.js";
 import { parsePriceText } from "../scoring.js";
 import type { RegionCode } from "../types.js";
-import { decodeHtmlEntities, type FetchLike } from "./amazon.js";
+import { decodeHtmlEntities, sanitizeImageUrl, sanitizeProductTitle, type FetchLike } from "./amazon.js";
 
 const EBAY_HEADERS = {
   "user-agent":
@@ -150,8 +150,8 @@ export function parseEbayItemHtml(html: string): EbayItemCheckResult {
 
   return {
     status: "ok",
-    title,
-    imageUrl,
+    title: title ? sanitizeProductTitle(title) : null,
+    imageUrl: sanitizeImageUrl(imageUrl),
     listedPrice,
     shippingCost,
     inStock,

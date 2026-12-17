@@ -1,6 +1,6 @@
 {
   "name": "vantage",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Self-hosted Amazon & eBay deal tracker with companion browser sync, anti-mediocre deal scoring, keyword radar, and Discord alerts.",
   "license": "MIT",
   "author": "JhinxDev",
@@ -17,6 +17,7 @@
     "price-tracker",
     "amazon",
     "ebay",
+    "mcp",
     "self-hosted",
     "discord-webhook",
     "browser-extension",
@@ -39,7 +40,8 @@
     "build:extension": "node scripts/pack-extension.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "start": "node dist/server/cli.js serve"
+    "start": "node dist/server/cli.js serve",
+    "mcp": "node dist/server/cli.js mcp"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

@@ -161,20 +161,40 @@ export function scoreItemDeal(input: ScoreInput): DealScoreResult {
   const nowMs = input.nowMs ?? Date.now();
   const effective = input.effectivePrice;
 
-  const useExternalMedian =
-    input.observedDays !== undefined &&
-    input.observedDays < 5 &&
+  const hasExternalMedian =
     input.camelAvg90d !== null &&
     Number.isFinite(input.camelAvg90d) &&
     input.camelAvg90d > 0;
+  const hasExternalAtl =
+    input.camelAtlPrice !== null &&
+    Number.isFinite(input.camelAtlPrice) &&
+    input.camelAtlPrice > 0;
+  const hasExternalBaseline = hasExternalMedian || hasExternalAtl;
 
-  const rawMedian = useExternalMedian ? input.camelAvg90d : (input.median90d ?? input.camelAvg90d);
+  const hasObservedHistory =
+    input.observedDays === undefined
+      ? (input.median90d !== null && Number.isFinite(input.median90d) && input.median90d > 0) ||
+        (input.lowestObserved !== null && Number.isFinite(input.lowestObserved) && input.lowestObserved > 0)
+      : input.observedDays >= 2;
+  const hasBaseline = hasExternalBaseline || hasObservedHistory;
+
+  const useExternalMedian =
+    input.observedDays !== undefined && input.observedDays < 5 && hasExternalMedian;
+
+  const rawMedian = useExternalMedian
+    ? input.camelAvg90d
+    : hasObservedHistory
+      ? (input.median90d ?? input.camelAvg90d)
+      : hasExternalMedian
+        ? input.camelAvg90d
+        : null;
   const effectiveMedian90d =
     rawMedian !== null && Number.isFinite(rawMedian) && rawMedian > 0 ? roundMoney(rawMedian) : null;
 
-  const atlCandidates = [input.camelAtlPrice, input.lowestObserved].filter(
-    (v): v is number => v !== null && Number.isFinite(v) && v > 0,
-  );
+  const atlCandidates = [
+    hasExternalAtl ? input.camelAtlPrice : null,
+    hasObservedHistory ? input.lowestObserved : null,
+  ].filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
   const priorAtl = atlCandidates.length > 0 ? roundMoney(Math.min(...atlCandidates)) : null;
 
   if (effective === null || !Number.isFinite(effective) || effective <= 0 || !input.inStock) {
@@ -294,9 +314,14 @@ export function scoreItemDeal(input: ScoreInput): DealScoreResult {
     tier = "watch";
   }
 
-  if (reasons.length === 0) {
+  if (!hasBaseline && !targetHit) {
+    tier = "unknown";
+    if (!reasons.includes("Building price history baseline")) {
+      reasons.push("Building price history baseline");
+    }
+  } else if (reasons.length === 0) {
     if (effectiveMedian90d === null && priorAtl === null) {
-      reasons.push("Tracking baseline history");
+      reasons.push("Building price history baseline");
       tier = "unknown";
     } else {
       reasons.push("Near typical 90-day price");
