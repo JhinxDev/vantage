@@ -74,6 +74,27 @@ export function ExtensionView({ settings, events, onUpdated }: ExtensionViewProp
           <Puzzle className="h-5 w-5" style={{ color: "var(--accent-primary)" }} />
         </div>
 
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className="v-subcard flex items-center justify-between px-3.5 py-2.5 text-xs">
+            <span style={{ color: "var(--text-secondary)" }}>API Token</span>
+            <span
+              className="font-semibold tabular-nums"
+              style={{ color: settings?.apiTokenConfigured ? "var(--emerald)" : "var(--amber)" }}
+            >
+              {settings?.apiTokenConfigured ? `Active (${settings.apiTokenHint})` : "Not generated"}
+            </span>
+          </div>
+          <div className="v-subcard flex items-center justify-between px-3.5 py-2.5 text-xs">
+            <span style={{ color: "var(--text-secondary)" }}>Discord Webhook</span>
+            <span
+              className="font-semibold"
+              style={{ color: settings?.discordWebhookConfigured ? "var(--emerald)" : "var(--text-muted)" }}
+            >
+              {settings?.discordWebhookConfigured ? "Connected" : "Not set"}
+            </span>
+          </div>
+        </div>
+
         <div className="v-subcard flex flex-col gap-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold">1. Download &amp; Load Unpacked</span>
