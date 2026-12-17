@@ -439,6 +439,17 @@ export function createVantageServer(options: VantageServerOptions): Server {
         }
       }
 
+      // Companion Extension Token Verification
+      if (pathname === "/api/sync/verify" && method === "GET") {
+        const token = extractBearerToken(req);
+        if (!db.verifyApiToken(token)) {
+          sendJson(res, 401, { ok: false, error: "Invalid or missing API token" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, version: VANTAGE_VERSION });
+        return;
+      }
+
       // Companion Extension Sync: Amazon
       if (pathname === "/api/sync/amazon" && method === "POST") {
         const token = extractBearerToken(req);

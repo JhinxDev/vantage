@@ -82,6 +82,11 @@ h1 {
   color: var(--emerald);
 }
 
+.pill-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
