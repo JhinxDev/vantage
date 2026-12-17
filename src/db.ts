@@ -7,6 +7,7 @@ import {
   sanitizeImageUrl,
   sanitizeProductTitle,
 } from "./collectors/amazon.js";
+import type { EvaluatedEbayHuntResult } from "./collectors/ebay-hunts.js";
 import {
   computeEffectivePrice,
   computeHistoricalStats,
@@ -16,6 +17,11 @@ import {
 import type {
   AlertLog,
   AppSettings,
+  EbayBuyingFormat,
+  EbayConditionFilter,
+  EbayHunt,
+  EbayHuntListing,
+  EbayListingTier,
   FreshnessStatus,
   ItemBucket,
   ItemStatus,
@@ -90,10 +96,20 @@ export class VantageDatabase {
   public readonly dbPath: string;
   private readonly defaultRegion: RegionCode;
   private readonly defaultCurrency: string;
+  private readonly envEbayClientId?: string;
+  private readonly envEbayClientSecret?: string;
 
-  constructor(config: Pick<VantageConfig, "dataDir" | "defaultRegion" | "defaultCurrency">, overridePath?: string) {
+  constructor(
+    config: Pick<VantageConfig, "dataDir" | "defaultRegion" | "defaultCurrency"> & {
+      ebayClientId?: string;
+      ebayClientSecret?: string;
+    },
+    overridePath?: string,
+  ) {
     this.defaultRegion = config.defaultRegion;
     this.defaultCurrency = config.defaultCurrency;
+    this.envEbayClientId = config.ebayClientId;
+    this.envEbayClientSecret = config.ebayClientSecret;
     this.dbPath = overridePath ?? resolve(config.dataDir, "vantage.sqlite");
     if (this.dbPath !== ":memory:") {
       mkdirSync(dirname(this.dbPath), { recursive: true });
@@ -250,6 +266,56 @@ export class VantageDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_alert_logs_created
         ON alert_logs(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ebay_hunts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        query TEXT NOT NULL,
+        include_keywords_json TEXT NOT NULL DEFAULT '[]',
+        exclude_keywords_json TEXT NOT NULL DEFAULT '[]',
+        canada_only INTEGER NOT NULL DEFAULT 1,
+        condition_filter TEXT NOT NULL DEFAULT 'any',
+        buying_format TEXT NOT NULL DEFAULT 'all',
+        target_price REAL,
+        notify_discord INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        market_median_cad REAL,
+        lowest_landed_cad REAL,
+        steal_count INTEGER NOT NULL DEFAULT 0,
+        listing_count INTEGER NOT NULL DEFAULT 0,
+        verdict TEXT,
+        last_researched_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ebay_hunt_listings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hunt_id INTEGER NOT NULL REFERENCES ebay_hunts(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL,
+        image_url TEXT,
+        condition_label TEXT,
+        listing_type TEXT NOT NULL DEFAULT 'fixed',
+        listed_price REAL NOT NULL,
+        shipping_cost REAL NOT NULL DEFAULT 0,
+        landed_price REAL NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'CAD',
+        pct_below_median REAL,
+        deal_score INTEGER NOT NULL DEFAULT 0,
+        deal_tier TEXT NOT NULL DEFAULT 'fair',
+        reasons_json TEXT NOT NULL DEFAULT '[]',
+        is_sold_comp INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        alerted_at TEXT,
+        discovered_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(hunt_id, external_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ebay_hunt_listings_hunt_status
+        ON ebay_hunt_listings(hunt_id, status, deal_score DESC);
     `);
 
     this.ensureSettingDefault("default_region", this.defaultRegion);
@@ -264,6 +330,13 @@ export class VantageDatabase {
   }
 
   private sanitizeExistingTrackedItems(): void {
+    // Purge accidental non-product eBay Watchlist action-link captures ("View relisted item" with null price)
+    this.db
+      .prepare(
+        "DELETE FROM tracked_items WHERE bucket = 'ebay_watchlist' AND listed_price IS NULL AND LOWER(title) IN ('view relisted item', 'view similar items', 'sell one like this')",
+      )
+      .run();
+
     const rows = this.db
       .prepare("SELECT id, title, image_url, status FROM tracked_items")
       .all() as Array<{ id: number; title: string; image_url: string | null; status: string }>;
@@ -313,6 +386,15 @@ export class VantageDatabase {
     this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 
+  getEbayCredentials(): { clientId: string; clientSecret: string } | null {
+    const dbId = this.getSettingRaw("ebay_client_id")?.trim();
+    const dbSecret = this.getSettingRaw("ebay_client_secret")?.trim();
+    const clientId = dbId || this.envEbayClientId?.trim() || "";
+    const clientSecret = dbSecret || this.envEbayClientSecret?.trim() || "";
+    if (!clientId || !clientSecret) return null;
+    return { clientId, clientSecret };
+  }
+
   getSettings(): AppSettings {
     const region = (this.getSettingRaw("default_region") || this.defaultRegion) as RegionCode;
     const currency = this.getSettingRaw("default_currency") || this.defaultCurrency;
@@ -337,6 +419,7 @@ export class VantageDatabase {
       discordWebhookMasked: maskWebhookUrl(webhookUrl),
       apiTokenConfigured: Boolean(tokenHash),
       apiTokenHint: tokenHint,
+      ebayApiConfigured: Boolean(this.getEbayCredentials()),
     };
   }
 
@@ -349,6 +432,8 @@ export class VantageDatabase {
     quietHoursStart?: string;
     quietHoursEnd?: string;
     discordWebhookUrl?: string | null;
+    ebayClientId?: string | null;
+    ebayClientSecret?: string | null;
   }): AppSettings {
     if (patch.defaultRegion) this.setSettingRaw("default_region", patch.defaultRegion);
     if (patch.defaultCurrency) this.setSettingRaw("default_currency", patch.defaultCurrency.toUpperCase());
@@ -368,6 +453,16 @@ export class VantageDatabase {
       } else {
         this.setSettingRaw("discord_webhook_url", cleaned);
       }
+    }
+    if (patch.ebayClientId !== undefined) {
+      const cleaned = patch.ebayClientId ? patch.ebayClientId.trim() : "";
+      if (!cleaned) this.deleteSettingRaw("ebay_client_id");
+      else this.setSettingRaw("ebay_client_id", cleaned);
+    }
+    if (patch.ebayClientSecret !== undefined) {
+      const cleaned = patch.ebayClientSecret ? patch.ebayClientSecret.trim() : "";
+      if (!cleaned) this.deleteSettingRaw("ebay_client_secret");
+      else this.setSettingRaw("ebay_client_secret", cleaned);
     }
     return this.getSettings();
   }
@@ -1186,6 +1281,324 @@ export class VantageDatabase {
 
   markRadarDealAlerted(dealId: number): void {
     this.db.prepare("UPDATE radar_deals SET alerted_at = ? WHERE id = ?").run(nowIso(), dealId);
+  }
+
+  // eBay Canada Hunts
+  private mapEbayHunt(row: Record<string, unknown>): EbayHunt {
+    return {
+      id: Number(row.id),
+      name: String(row.name),
+      query: String(row.query),
+      includeKeywords: parseJsonArray<string>(row.include_keywords_json, []),
+      excludeKeywords: parseJsonArray<string>(row.exclude_keywords_json, []),
+      canadaOnly: Number(row.canada_only ?? 1) === 1,
+      conditionFilter: (row.condition_filter as EbayConditionFilter) || "any",
+      buyingFormat: (row.buying_format as EbayBuyingFormat) || "all",
+      targetPrice: row.target_price === null ? null : Number(row.target_price),
+      notifyDiscord: Number(row.notify_discord ?? 1) === 1,
+      enabled: Number(row.enabled ?? 1) === 1,
+      marketMedianCad: row.market_median_cad === null ? null : Number(row.market_median_cad),
+      lowestLandedCad: row.lowest_landed_cad === null ? null : Number(row.lowest_landed_cad),
+      stealCount: Number(row.steal_count ?? 0),
+      listingCount: Number(row.listing_count ?? 0),
+      verdict: row.verdict ? String(row.verdict) : null,
+      lastResearchedAt: row.last_researched_at ? String(row.last_researched_at) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapEbayHuntListing(row: Record<string, unknown>): EbayHuntListing {
+    return {
+      id: Number(row.id),
+      huntId: Number(row.hunt_id),
+      externalId: String(row.external_id),
+      title: String(row.title),
+      url: String(row.url),
+      imageUrl: row.image_url ? String(row.image_url) : null,
+      conditionLabel: row.condition_label ? String(row.condition_label) : null,
+      listingType: row.listing_type === "auction" ? "auction" : "fixed",
+      listedPrice: Number(row.listed_price),
+      shippingCost: Number(row.shipping_cost ?? 0),
+      landedPrice: Number(row.landed_price),
+      currency: String(row.currency || "CAD"),
+      pctBelowMedian: row.pct_below_median === null ? null : Number(row.pct_below_median),
+      dealScore: Number(row.deal_score ?? 0),
+      dealTier: (row.deal_tier as EbayListingTier) || "fair",
+      reasons: parseJsonArray<string>(row.reasons_json, []),
+      isSoldComp: Number(row.is_sold_comp ?? 0) === 1,
+      status: (row.status as EbayHuntListing["status"]) || "active",
+      alertedAt: row.alerted_at ? String(row.alerted_at) : null,
+      discoveredAt: String(row.discovered_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listEbayHunts(): EbayHunt[] {
+    const rows = this.db
+      .prepare("SELECT * FROM ebay_hunts ORDER BY steal_count DESC, updated_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEbayHunt(r));
+  }
+
+  getEbayHuntById(huntId: number): EbayHunt | null {
+    const row = this.db.prepare("SELECT * FROM ebay_hunts WHERE id = ?").get(huntId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapEbayHunt(row) : null;
+  }
+
+  createEbayHunt(input: {
+    name?: string;
+    query: string;
+    includeKeywords?: string[];
+    excludeKeywords?: string[];
+    canadaOnly?: boolean;
+    conditionFilter?: EbayConditionFilter;
+    buyingFormat?: EbayBuyingFormat;
+    targetPrice?: number | null;
+    notifyDiscord?: boolean;
+    enabled?: boolean;
+  }): EbayHunt {
+    const now = nowIso();
+    const query = input.query.trim();
+    const name = (input.name && input.name.trim()) || query;
+    const includeKeywords = (input.includeKeywords ?? []).map((k) => k.trim()).filter(Boolean);
+    const excludeKeywords = (input.excludeKeywords ?? []).map((k) => k.trim()).filter(Boolean);
+
+    const res = this.db
+      .prepare(`
+        INSERT INTO ebay_hunts (
+          name, query, include_keywords_json, exclude_keywords_json,
+          canada_only, condition_filter, buying_format, target_price,
+          notify_discord, enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        name,
+        query,
+        JSON.stringify(includeKeywords),
+        JSON.stringify(excludeKeywords),
+        input.canadaOnly === false ? 0 : 1,
+        input.conditionFilter ?? "any",
+        input.buyingFormat ?? "all",
+        input.targetPrice ?? null,
+        input.notifyDiscord === false ? 0 : 1,
+        input.enabled === false ? 0 : 1,
+        now,
+        now,
+      );
+    return this.getEbayHuntById(Number(res.lastInsertRowid))!;
+  }
+
+  patchEbayHunt(
+    huntId: number,
+    patch: Partial<{
+      name: string;
+      query: string;
+      includeKeywords: string[];
+      excludeKeywords: string[];
+      canadaOnly: boolean;
+      conditionFilter: EbayConditionFilter;
+      buyingFormat: EbayBuyingFormat;
+      targetPrice: number | null;
+      notifyDiscord: boolean;
+      enabled: boolean;
+    }>,
+  ): EbayHunt | null {
+    const existing = this.getEbayHuntById(huntId);
+    if (!existing) return null;
+
+    this.db
+      .prepare(`
+        UPDATE ebay_hunts SET
+          name = ?,
+          query = ?,
+          include_keywords_json = ?,
+          exclude_keywords_json = ?,
+          canada_only = ?,
+          condition_filter = ?,
+          buying_format = ?,
+          target_price = ?,
+          notify_discord = ?,
+          enabled = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
+        patch.query !== undefined ? patch.query.trim() || existing.query : existing.query,
+        JSON.stringify(patch.includeKeywords ?? existing.includeKeywords),
+        JSON.stringify(patch.excludeKeywords ?? existing.excludeKeywords),
+        patch.canadaOnly !== undefined ? (patch.canadaOnly ? 1 : 0) : existing.canadaOnly ? 1 : 0,
+        patch.conditionFilter ?? existing.conditionFilter,
+        patch.buyingFormat ?? existing.buyingFormat,
+        patch.targetPrice !== undefined ? patch.targetPrice : existing.targetPrice,
+        patch.notifyDiscord !== undefined ? (patch.notifyDiscord ? 1 : 0) : existing.notifyDiscord ? 1 : 0,
+        patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled ? 1 : 0,
+        nowIso(),
+        huntId,
+      );
+
+    return this.getEbayHuntById(huntId);
+  }
+
+  deleteEbayHunt(huntId: number): boolean {
+    return this.db.prepare("DELETE FROM ebay_hunts WHERE id = ?").run(huntId).changes > 0;
+  }
+
+  listEbayHuntListings(huntId: number, status: EbayHuntListing["status"] | "all" = "active"): EbayHuntListing[] {
+    const where = status === "all" ? "WHERE hunt_id = ?" : "WHERE hunt_id = ? AND status = ?";
+    const params: Array<string | number> = status === "all" ? [huntId] : [huntId, status];
+    const rows = this.db
+      .prepare(`SELECT * FROM ebay_hunt_listings ${where} ORDER BY deal_score DESC, landed_price ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEbayHuntListing(r));
+  }
+
+  getEbayHuntListingById(listingId: number): EbayHuntListing | null {
+    const row = this.db.prepare("SELECT * FROM ebay_hunt_listings WHERE id = ?").get(listingId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapEbayHuntListing(row) : null;
+  }
+
+  upsertEbayHuntResearch(
+    huntId: number,
+    evaluated: EvaluatedEbayHuntResult,
+  ): { hunt: EbayHunt; listings: EbayHuntListing[]; newSteals: EbayHuntListing[] } {
+    const now = nowIso();
+    const newSteals: EbayHuntListing[] = [];
+
+    for (const item of evaluated.listings) {
+      const existing = this.db
+        .prepare("SELECT * FROM ebay_hunt_listings WHERE hunt_id = ? AND external_id = ?")
+        .get(huntId, item.externalId) as Record<string, unknown> | undefined;
+
+      if (existing) {
+        this.db
+          .prepare(`
+            UPDATE ebay_hunt_listings SET
+              title = ?,
+              url = ?,
+              image_url = COALESCE(?, image_url),
+              condition_label = COALESCE(?, condition_label),
+              listing_type = ?,
+              listed_price = ?,
+              shipping_cost = ?,
+              landed_price = ?,
+              currency = ?,
+              pct_below_median = ?,
+              deal_score = ?,
+              deal_tier = ?,
+              reasons_json = ?,
+              is_sold_comp = ?,
+              updated_at = ?
+            WHERE id = ?
+          `)
+          .run(
+            item.title,
+            item.url,
+            item.imageUrl,
+            item.conditionLabel,
+            item.listingType,
+            item.listedPrice,
+            item.shippingCost,
+            item.landedPrice,
+            item.currency,
+            item.pctBelowMedian,
+            item.dealScore,
+            item.dealTier,
+            JSON.stringify(item.reasons),
+            item.isSoldComp ? 1 : 0,
+            now,
+            Number(existing.id),
+          );
+        const mapped = this.getEbayHuntListingById(Number(existing.id))!;
+        if (mapped.status === "active" && mapped.dealTier === "steal" && !mapped.alertedAt && !mapped.isSoldComp) {
+          newSteals.push(mapped);
+        }
+      } else {
+        const res = this.db
+          .prepare(`
+            INSERT INTO ebay_hunt_listings (
+              hunt_id, external_id, title, url, image_url, condition_label, listing_type,
+              listed_price, shipping_cost, landed_price, currency, pct_below_median,
+              deal_score, deal_tier, reasons_json, is_sold_comp, status, discovered_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+          `)
+          .run(
+            huntId,
+            item.externalId,
+            item.title,
+            item.url,
+            item.imageUrl,
+            item.conditionLabel,
+            item.listingType,
+            item.listedPrice,
+            item.shippingCost,
+            item.landedPrice,
+            item.currency,
+            item.pctBelowMedian,
+            item.dealScore,
+            item.dealTier,
+            JSON.stringify(item.reasons),
+            item.isSoldComp ? 1 : 0,
+            now,
+            now,
+          );
+        const mapped = this.getEbayHuntListingById(Number(res.lastInsertRowid))!;
+        if (mapped.dealTier === "steal" && !mapped.isSoldComp) {
+          newSteals.push(mapped);
+        }
+      }
+    }
+
+    this.db
+      .prepare(`
+        UPDATE ebay_hunts SET
+          market_median_cad = ?,
+          lowest_landed_cad = ?,
+          steal_count = ?,
+          listing_count = ?,
+          verdict = ?,
+          last_researched_at = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        evaluated.marketMedianCad,
+        evaluated.lowestLandedCad,
+        evaluated.stealCount,
+        evaluated.listingCount,
+        evaluated.verdict,
+        now,
+        now,
+        huntId,
+      );
+
+    return {
+      hunt: this.getEbayHuntById(huntId)!,
+      listings: this.listEbayHuntListings(huntId, "active"),
+      newSteals,
+    };
+  }
+
+  patchEbayHuntListingStatus(
+    listingId: number,
+    status: EbayHuntListing["status"],
+  ): EbayHuntListing | null {
+    const res = this.db
+      .prepare("UPDATE ebay_hunt_listings SET status = ?, updated_at = ? WHERE id = ?")
+      .run(status, nowIso(), listingId);
+    if (res.changes === 0) return null;
+    return this.getEbayHuntListingById(listingId);
+  }
+
+  markEbayHuntListingAlerted(listingId: number): void {
+    this.db
+      .prepare("UPDATE ebay_hunt_listings SET alerted_at = ?, updated_at = ? WHERE id = ?")
+      .run(nowIso(), nowIso(), listingId);
   }
 
   getOverview(): {

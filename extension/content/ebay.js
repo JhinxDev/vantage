@@ -7,8 +7,16 @@
     return /watchlist/i.test(target);
   }
 
+  function isSearchPage() {
+    return /^\/sch\//i.test(window.location.pathname);
+  }
+
   function collectWatchlist() {
     return parsers.parseEbayWatchlistPage(document, window.location.hostname);
+  }
+
+  function collectSearchResults() {
+    return parsers.parseEbaySearchPage(document, window.location.href, window.location.hostname);
   }
 
   function syncWatchlist(force) {
@@ -24,6 +32,21 @@
     }
     return chrome.runtime.sendMessage({
       type: "SYNC_EBAY",
+      force: Boolean(force),
+      payload,
+    });
+  }
+
+  function syncSearchResults(force) {
+    const payload = collectSearchResults();
+    if (payload.listings.length === 0) {
+      return Promise.resolve({
+        ok: false,
+        error: "No priced eBay listings found on this search page yet.",
+      });
+    }
+    return chrome.runtime.sendMessage({
+      type: "INGEST_EBAY_SEARCH",
       force: Boolean(force),
       payload,
     });
@@ -71,6 +94,13 @@
         }
       }, 9000);
     }
+  } else if (isSearchPage()) {
+    const initial = collectSearchResults();
+    if (initial.huntId) {
+      setTimeout(() => {
+        syncSearchResults(false).catch(() => {});
+      }, 1500);
+    }
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -81,9 +111,15 @@
           .catch((err) => sendResponse({ ok: false, error: String(err) }));
         return true;
       }
+      if (isSearchPage()) {
+        syncSearchResults(true)
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+      }
       const product = parsers.parseEbayItemPage(document, window.location.href, window.location.hostname);
       if (!product) {
-        sendResponse({ ok: false, error: "Open your eBay Watchlist or an item page to sync" });
+        sendResponse({ ok: false, error: "Open your eBay Watchlist, a search results page, or an item page to sync" });
         return false;
       }
       chrome.runtime

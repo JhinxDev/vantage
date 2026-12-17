@@ -1,4 +1,4 @@
-import type { RadarDeal, TrackedItem } from "../types.js";
+import type { EbayHunt, EbayHuntListing, RadarDeal, TrackedItem } from "../types.js";
 import type { FetchLike } from "./amazon.js";
 
 const WEBHOOK_URL_RE = /^https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
@@ -162,6 +162,51 @@ export async function sendDiscordRadarAlert(
   fetchImpl: FetchLike = fetch,
 ): Promise<DiscordSendResult> {
   return postWebhook(webhookUrl, buildRadarDealEmbed(deal, ruleName), fetchImpl);
+}
+
+export function buildEbayHuntEmbed(hunt: EbayHunt, listing: EbayHuntListing) {
+  return {
+    username: "Vantage eBay Canada",
+    embeds: [
+      {
+        title: listing.title.slice(0, 240),
+        url: listing.url,
+        description: `Hunt **${hunt.name}** · ${listing.reasons.join(" · ")}`,
+        color: 0x10b981,
+        thumbnail: listing.imageUrl ? { url: listing.imageUrl } : undefined,
+        fields: [
+          {
+            name: "Landed Price",
+            value: formatMoney(listing.landedPrice, listing.currency),
+            inline: true,
+          },
+          {
+            name: "Canada Median",
+            value: formatMoney(hunt.marketMedianCad, listing.currency),
+            inline: true,
+          },
+          {
+            name: "Deal Score",
+            value: `${listing.dealScore}/100 (${listing.dealTier.toUpperCase()})`,
+            inline: true,
+          },
+        ],
+        footer: {
+          text: hunt.canadaOnly ? "Vantage eBay Canada Hunt" : "Vantage eBay Hunt",
+        },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+export async function sendDiscordEbayHuntAlert(
+  webhookUrl: string,
+  hunt: EbayHunt,
+  listing: EbayHuntListing,
+  fetchImpl: FetchLike = fetch,
+): Promise<DiscordSendResult> {
+  return postWebhook(webhookUrl, buildEbayHuntEmbed(hunt, listing), fetchImpl);
 }
 
 export async function sendDiscordTestAlert(

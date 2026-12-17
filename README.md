@@ -15,9 +15,10 @@ Most price trackers either require handing your retail session cookies to a serv
 - **Zero marketplace credentials on your server:** A lightweight Chrome/Edge Manifest V3 companion extension reads your live **Amazon Cart**, **Saved for Later**, and **eBay Watchlist** locally in your browser and sends structured snapshots to your Vantage instance over Bearer-authenticated HTTPS.
 - **Real landed price math:** Scores items on **effective landed price** (`listed price - clippable coupon + shipping`), ignoring fake strike-through list prices.
 - **Anti-mediocre alert gating:** Defaults to **Strict (Steals Only)**—alerting Discord only on a Custom Target Price hit, a New All-Time Low, within 3% of All-Time Low paired with >=15% off the 90-day median, or >=25% off the 90-day median.
-- **$0/mo hybrid intelligence:** Tracks granular price, coupon, and shipping history in SQLite, bootstraps historical lows and averages from public trackers (CamelCamelCamel), and passively refreshes prices while you browse.
+- **$0/mo hybrid intelligence:** Tracks granular price, coupon, and shipping history in SQLite, renders full-lifetime Amazon price history graphs from listing launch via Keepa (`All-Time` / `1 Year` / `90 Days`), and passively refreshes prices while you browse.
+- **eBay Canada Deal Hunts:** Search any product with required code words, junk exclusions, and Canada-only filters (`LH_PrefLoc=1` / `itemLocationCountry:CA`) to compute live Canada Market Median pricing, spot current steals, and watch for drops via your browser extension or optional free eBay Browse API keys.
 - **Keyword Deal Radar:** Polls RedFlagDeals Hot Deals, CamelCamelCamel Top Drops, and eBay search feeds against your custom keyword rules.
-- **Built-in MCP Server:** Exposes 14 clean AI agent tools over Streamable HTTP (`/mcp`) and local stdio (`vantage mcp`).
+- **Built-in MCP Server:** Exposes 18 clean AI agent tools over Streamable HTTP (`/mcp`) and local stdio (`vantage mcp`).
 - **Multi-region ready:** Supports `CA` (`amazon.ca` / `ebay.ca`), `US` (`amazon.com` / `ebay.com`), `UK` (`amazon.co.uk` / `ebay.co.uk`), `DE`, and `FR`.
 
 ---
@@ -135,7 +136,7 @@ Omit `--url` to operate directly against your local `VANTAGE_DATA_DIR` SQLite da
 
 ### Exposed MCP Tools
 
-`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
+`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_list_ebay_hunts` · `vantage_create_ebay_hunt` · `vantage_get_ebay_hunt` · `vantage_research_ebay_hunt` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
 
 ---
 

@@ -167,6 +167,59 @@ test("extension parsers strip duplicated titles, Opens in a new tab, loading GIF
   assert.equal(ebayParsed.watchlist[0].shippingCost, 0);
   assert.equal(ebayParsed.watchlist[0].listingType, "auction");
   assert.equal(ebayParsed.watchlist[0].imageUrl, "https://i.ebayimg.com/images/g/demo/s-l500.jpg");
+
+  // parseEbayWatchlistPage ignores "View relisted item" placeholder link when no price/image
+  const relistOnlyLink = {
+    textContent: "View relisted item",
+    parentElement: { tagName: "DIV", textContent: "View relisted item", querySelectorAll: () => [] },
+    closest: () => null,
+    getAttribute: (a: string) => (a === "href" ? "https://www.ebay.ca/itm/860153405163" : null),
+  };
+  const relistRes = parsers.parseEbayWatchlistPage(
+    {
+      body: { textContent: "You are not watching any items" },
+      querySelectorAll: () => [relistOnlyLink],
+      querySelector: () => null,
+    },
+    "www.ebay.ca",
+  );
+  assert.equal(relistRes.watchlist.length, 0);
+  assert.equal(relistRes.archiveMissing, true);
+
+  // parseEbaySearchPage handles modern .srp-results li.s-card DOM
+  const sCard = {
+    className: "s-card s-card--horizontal",
+    textContent: "Razer Viper V3 Pro Wireless Opens in a new window or tab Open Box C $149.99 +C $15.00 shipping",
+    closest: () => null,
+    querySelector(sel: string) {
+      if (sel.includes("a[href")) return { getAttribute: () => "https://www.ebay.ca/itm/227634713606?_skw=razer" };
+      if (sel.includes("s-card__title")) return { textContent: "Razer Viper V3 Pro Wireless Opens in a new window or tab" };
+      if (sel.includes("s-card__price")) return { textContent: "C $149.99" };
+      if (sel.includes("s-card__subtitle")) return { textContent: "Open Box" };
+      return null;
+    },
+    querySelectorAll(sel: string) {
+      if (sel === "img") return [{ getAttribute: (a: string) => (a === "src" ? "https://i.ebayimg.com/images/g/viper/s-l500.webp" : null) }];
+      return [];
+    },
+  };
+  const srpDoc = {
+    querySelectorAll(sel: string) {
+      return sel.includes("s-card") ? [sCard] : [];
+    },
+  };
+  const searchParsed = parsers.parseEbaySearchPage(
+    srpDoc,
+    "https://www.ebay.ca/sch/i.html?_nkw=Razer+Viper+V3+Pro&LH_PrefLoc=1&vantage_hunt=7",
+    "www.ebay.ca",
+  );
+  assert.equal(searchParsed.huntId, 7);
+  assert.equal(searchParsed.query, "Razer Viper V3 Pro");
+  assert.equal(searchParsed.listings.length, 1);
+  assert.equal(searchParsed.listings[0].title, "Razer Viper V3 Pro Wireless");
+  assert.equal(searchParsed.listings[0].listedPrice, 149.99);
+  assert.equal(searchParsed.listings[0].shippingCost, 15);
+  assert.equal(searchParsed.listings[0].conditionLabel, "Open Box");
 });
 
 test("packExtension produces a valid ZIP archive containing manifest.json", () => {

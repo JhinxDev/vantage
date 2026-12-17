@@ -1,9 +1,12 @@
 import { createInterface } from "node:readline";
 import type { FetchLike } from "./collectors/amazon.js";
+import { buildEbayCanadaSearchUrl } from "./collectors/ebay-hunts.js";
 import type { VantageDatabase } from "./db.js";
 import type { VantageScheduler } from "./scheduler.js";
 import { parsePriceText } from "./scoring.js";
 import type {
+  EbayBuyingFormat,
+  EbayConditionFilter,
   ItemBucket,
   ItemStatus,
   SensitivityPreset,
@@ -61,6 +64,20 @@ export interface VantageMcpBackend {
   triageRadarDeal(id: number, status: "new" | "tracked" | "dismissed"): Promise<unknown | null> | unknown | null;
   listAlerts(status: "all" | "sent" | "suppressed" | "failed", limit?: number): Promise<unknown> | unknown;
   listSyncEvents(limit?: number): Promise<unknown> | unknown;
+  listEbayHunts(): Promise<unknown> | unknown;
+  createEbayHunt(input: {
+    name?: string;
+    query: string;
+    includeKeywords?: string[];
+    excludeKeywords?: string[];
+    canadaOnly?: boolean;
+    conditionFilter?: EbayConditionFilter;
+    buyingFormat?: EbayBuyingFormat;
+    targetPrice?: number | null;
+    notifyDiscord?: boolean;
+  }): Promise<unknown>;
+  getEbayHunt(id: number): Promise<unknown | null> | unknown | null;
+  researchEbayHunt(id: number): Promise<unknown | null>;
 }
 
 export const VANTAGE_MCP_TOOLS = [
@@ -230,6 +247,55 @@ export const VANTAGE_MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "vantage_list_ebay_hunts",
+    description: "List all eBay Canada Deal Hunts with market median CAD, lowest landed CAD, steal counts, and search links.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "vantage_create_ebay_hunt",
+    description: "Create a Canada-filtered eBay product/keyword Deal Hunt with required code words, junk exclusions, condition filter, and target CAD price.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        query: { type: "string" },
+        includeKeywords: { type: "array", items: { type: "string" } },
+        excludeKeywords: { type: "array", items: { type: "string" } },
+        canadaOnly: { type: "boolean" },
+        conditionFilter: { type: "string", enum: ["any", "new", "open_box", "used", "refurbished"] },
+        buyingFormat: { type: "string", enum: ["all", "bin", "auction"] },
+        targetPrice: { type: ["number", "null"] },
+        notifyDiscord: { type: "boolean" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vantage_get_ebay_hunt",
+    description: "Inspect an eBay Canada Hunt's market verdict, Canada median price, and ranked active listings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "number" },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vantage_research_ebay_hunt",
+    description: "Run market research for an eBay Canada Hunt using eBay Browse API credentials if configured, or return direct eBay.ca / sold comps extension research links.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "number" },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export function createLocalMcpBackend(
@@ -282,6 +348,36 @@ export function createLocalMcpBackend(
     listSyncEvents: (limit = 40) => ({
       events: db.listSyncEvents(Math.max(1, Math.min(200, limit))),
     }),
+    listEbayHunts: () => ({
+      hunts: db.listEbayHunts().map((h) => ({
+        ...h,
+        searchUrl: buildEbayCanadaSearchUrl(h),
+        soldCompsUrl: buildEbayCanadaSearchUrl(h, { soldComps: true }),
+      })),
+      ebayApiConfigured: Boolean(db.getEbayCredentials()),
+    }),
+    createEbayHunt: async (input) => {
+      const hunt = db.createEbayHunt(input);
+      const research = await scheduler.researchEbayHunt(hunt.id);
+      return {
+        hunt: research?.hunt ?? hunt,
+        listings: research?.listings ?? [],
+        mode: research?.mode ?? "extension_research",
+        searchUrl: buildEbayCanadaSearchUrl(hunt),
+        soldCompsUrl: buildEbayCanadaSearchUrl(hunt, { soldComps: true }),
+      };
+    },
+    getEbayHunt: (id) => {
+      const hunt = db.getEbayHuntById(id);
+      if (!hunt) return null;
+      return {
+        hunt,
+        listings: db.listEbayHuntListings(id, "active"),
+        searchUrl: buildEbayCanadaSearchUrl(hunt),
+        soldCompsUrl: buildEbayCanadaSearchUrl(hunt, { soldComps: true }),
+      };
+    },
+    researchEbayHunt: (id) => scheduler.researchEbayHunt(id),
   };
 }
 
@@ -372,6 +468,11 @@ export function createRemoteMcpBackend(
       }
       return data;
     },
+    listEbayHunts: () => requestJson("/api/hunts/ebay"),
+    createEbayHunt: (input) =>
+      requestJson("/api/hunts/ebay", { method: "POST", body: JSON.stringify(input) }),
+    getEbayHunt: (id) => requestJson(`/api/hunts/ebay/${id}`),
+    researchEbayHunt: (id) => requestJson(`/api/hunts/ebay/${id}/research`, { method: "POST" }),
   };
 }
 
@@ -555,6 +656,48 @@ export async function handleMcpRequest(
       } else if (name === "vantage_list_sync_events") {
         const limit = typeof args.limit === "number" ? args.limit : 40;
         data = await backend.listSyncEvents(limit);
+      } else if (name === "vantage_list_ebay_hunts") {
+        data = await backend.listEbayHunts();
+      } else if (name === "vantage_create_ebay_hunt") {
+        const query = String(args.query ?? "").trim();
+        if (!query) throw new Error("query is required");
+        const toArr = (v: unknown) =>
+          Array.isArray(v)
+            ? v.map((k) => String(k).trim()).filter(Boolean)
+            : typeof v === "string"
+              ? v
+                  .split(",")
+                  .map((k) => k.trim())
+                  .filter(Boolean)
+              : undefined;
+        data = await backend.createEbayHunt({
+          name: args.name ? String(args.name) : query,
+          query,
+          includeKeywords: toArr(args.includeKeywords),
+          excludeKeywords: toArr(args.excludeKeywords),
+          canadaOnly: args.canadaOnly !== false,
+          conditionFilter: args.conditionFilter
+            ? (String(args.conditionFilter) as EbayConditionFilter)
+            : "any",
+          buyingFormat: args.buyingFormat
+            ? (String(args.buyingFormat) as EbayBuyingFormat)
+            : "all",
+          targetPrice:
+            args.targetPrice !== undefined && args.targetPrice !== null
+              ? parsePriceText(args.targetPrice as string | number)
+              : null,
+          notifyDiscord: args.notifyDiscord !== false,
+        });
+      } else if (name === "vantage_get_ebay_hunt") {
+        const id = asNumericId(args.id);
+        const hunt = await backend.getEbayHunt(id);
+        if (!hunt) throw new Error(`eBay Hunt ${id} not found`);
+        data = hunt;
+      } else if (name === "vantage_research_ebay_hunt") {
+        const id = asNumericId(args.id);
+        const research = await backend.researchEbayHunt(id);
+        if (!research) throw new Error(`eBay Hunt ${id} not found`);
+        data = research;
       } else {
         return fail(-32601, `Unknown MCP tool: ${name}`);
       }
