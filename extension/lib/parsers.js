@@ -303,26 +303,31 @@
     );
   }
 
+  const IGNORED_EBAY_ACTION_TITLE_RE =
+    /^(?:view relisted item|view similar items?|sell one like this|shop on ebay|sponsored)$/i;
+
   function extractEbayCardFields(card, itemId, region, domain) {
     let title = "";
     if (typeof card.querySelector === "function") {
       const titleEl = card.querySelector(
-        ".item-title, .s-item__title, .m-item-title, [class*='item-title'], [class*='title'], h2, h3",
+        ".s-card__title, .s-item__title, .item-title, .m-item-title, [role='heading'], [class*='item-title'], [class*='title'], h2, h3",
       );
       title = sanitizeTitle(titleEl ? titleEl.textContent : "");
     }
     if (!title && typeof card.querySelectorAll === "function") {
       for (const a of card.querySelectorAll("a[href*='/itm/']")) {
         const cand = sanitizeTitle(a.textContent);
-        if (cand && cand.length > title.length) title = cand;
+        if (cand && !IGNORED_EBAY_ACTION_TITLE_RE.test(cand) && cand.length > title.length) {
+          title = cand;
+        }
       }
     }
     if (!title) title = sanitizeTitle(card.textContent);
-    if (!title) return null;
+    if (!title || IGNORED_EBAY_ACTION_TITLE_RE.test(title)) return null;
 
     let listedPrice = null;
     if (typeof card.querySelector === "function") {
-      const priceEl = card.querySelector(".item-price, .s-item__price, .m-item-price, [class*='price']");
+      const priceEl = card.querySelector(".s-card__price, .s-item__price, .item-price, .m-item-price, [class*='price']");
       listedPrice = parseMoney(priceEl ? priceEl.textContent : null);
     }
     const fullText = cleanText(card.textContent);
@@ -332,21 +337,31 @@
     }
 
     let shippingCost = 0;
+    let foundShippingText = "";
     if (typeof card.querySelector === "function") {
       const shipEl = card.querySelector(
-        ".item-shipping, .s-item__shipping, [class*='shipping'], [class*='logistics']",
+        ".s-card__shipping, .s-item__shipping, .item-shipping, [class*='shipping'], [class*='logistics']",
       );
-      const shipText = cleanText(shipEl ? shipEl.textContent : "");
-      if (shipText) {
-        shippingCost = /free/i.test(shipText) ? 0 : (parseMoney(shipText) ?? 0);
-      }
+      foundShippingText = cleanText(shipEl ? shipEl.textContent : "");
+    }
+    if (foundShippingText) {
+      shippingCost = /free/i.test(foundShippingText) ? 0 : (parseMoney(foundShippingText) ?? 0);
     } else if (fullText) {
-      if (/free\s+(?:international\s+)?shipping/i.test(fullText)) {
+      if (/free\s+(?:international\s+)?(?:shipping|delivery)/i.test(fullText)) {
         shippingCost = 0;
       } else {
-        const shipMatch = fullText.match(/\+\s*(?:CA|US|AU|C)?\s*[\$£€]\s*(\d+(?:\.\d{2})?)\s*shipping/i);
+        const shipMatch = fullText.match(
+          /\+\s*(?:CA|US|AU|C)?\s*[\$£€]\s*(\d+(?:\.\d{2})?)\s*(?:shipping|delivery)/i,
+        );
         if (shipMatch) shippingCost = parseMoney(shipMatch[1]) ?? 0;
       }
+    }
+
+    let conditionLabel = null;
+    if (typeof card.querySelector === "function") {
+      const condEl = card.querySelector(".s-card__subtitle, .SECONDARY_INFO, [class*='subtitle']");
+      const cText = cleanText(condEl ? condEl.textContent : "");
+      if (cText && cText.length <= 40) conditionLabel = cText;
     }
 
     const imageUrl = extractBestImageUrl(card, ["img"]);
@@ -360,10 +375,80 @@
       url: `https://${domain}/itm/${itemId}`,
       title,
       imageUrl,
+      conditionLabel,
       listedPrice,
       shippingCost,
       listingType,
       inStock,
+    };
+  }
+
+  function parseEbaySearchPage(doc, href, hostname) {
+    const region = regionFromHost(hostname);
+    const domain =
+      region === "CA"
+        ? "www.ebay.ca"
+        : region === "UK"
+          ? "www.ebay.co.uk"
+          : region === "DE"
+            ? "www.ebay.de"
+            : "www.ebay.com";
+
+    let query = "";
+    let huntId = null;
+    let isSoldComp = false;
+    try {
+      const u = new URL(String(href || `https://${domain}/sch/i.html`));
+      query = cleanText(u.searchParams.get("_nkw") || "");
+      const rawHuntId = u.searchParams.get("vantage_hunt");
+      if (rawHuntId && /^\d+$/.test(rawHuntId)) {
+        huntId = Number.parseInt(rawHuntId, 10);
+      }
+      isSoldComp = u.searchParams.get("LH_Sold") === "1";
+    } catch {
+      // Ignore malformed URLs
+    }
+
+    const seen = new Set();
+    const listings = [];
+    const cards =
+      typeof doc.querySelectorAll === "function"
+        ? doc.querySelectorAll(".srp-results li.s-card, .srp-results li.s-item, ul.srp-results > li")
+        : [];
+
+    for (const card of cards) {
+      if (isIgnoredEbayChrome(card)) continue;
+      const linkEl = typeof card.querySelector === "function" ? card.querySelector("a[href*='/itm/']") : null;
+      const linkHref = linkEl && typeof linkEl.getAttribute === "function" ? linkEl.getAttribute("href") || "" : "";
+      const idMatch = linkHref.match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/);
+      if (!idMatch) continue;
+      const itemId = idMatch[1];
+      if (seen.has(itemId)) continue;
+      seen.add(itemId);
+
+      const extracted = extractEbayCardFields(card, itemId, region, domain);
+      if (!extracted || extracted.listedPrice === null) continue;
+
+      listings.push({
+        itemId: extracted.itemId,
+        title: extracted.title,
+        url: extracted.url,
+        imageUrl: extracted.imageUrl,
+        conditionLabel: extracted.conditionLabel,
+        listingType: extracted.listingType,
+        listedPrice: extracted.listedPrice,
+        shippingCost: extracted.shippingCost,
+        currency: extracted.currency,
+        isSoldComp,
+      });
+    }
+
+    return {
+      region,
+      query,
+      huntId,
+      isSoldComp,
+      listings,
     };
   }
 
@@ -421,7 +506,9 @@
 
         const card = findEnclosingEbayCard(linkEl, itemId);
         const extracted = extractEbayCardFields(card, itemId, region, domain);
-        if (extracted) watchlist.push(extracted);
+        if (extracted && (extracted.listedPrice !== null || extracted.imageUrl)) {
+          watchlist.push(extracted);
+        }
       }
     }
 
@@ -472,6 +559,7 @@
     parseAmazonCartPage,
     parseAmazonProductPage,
     parseEbayWatchlistPage,
+    parseEbaySearchPage,
     parseEbayItemPage,
   };
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Bell,
+  Compass,
   LayoutDashboard,
   Menu,
   Moon,
@@ -19,6 +20,7 @@ import { api } from "./api";
 import { AddUrlModal } from "./components/AddUrlModal";
 import { AlertsView } from "./components/AlertsView";
 import { CommandModal } from "./components/CommandModal";
+import { EbayHuntsView } from "./components/EbayHuntsView";
 import { ExtensionView } from "./components/ExtensionView";
 import { ItemsView } from "./components/ItemsView";
 import { OverviewView } from "./components/OverviewView";
@@ -33,7 +35,7 @@ import type {
   TrackedItem,
 } from "./types";
 
-type NavTab = "overview" | "items" | "radar" | "alerts" | "extension";
+type NavTab = "overview" | "items" | "ebay_hunts" | "radar" | "alerts" | "extension";
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
@@ -145,6 +147,11 @@ export function App() {
           badge: overview?.counts.active || undefined,
         },
         {
+          id: "ebay_hunts",
+          label: "eBay Canada Hunts",
+          icon: Compass,
+        },
+        {
           id: "radar",
           label: "Deal Radar",
           icon: Radar,
@@ -164,6 +171,7 @@ export function App() {
   const tabTitles: Record<NavTab, string> = {
     overview: "Overview",
     items: "Cart & Watchlist",
+    ebay_hunts: "eBay Canada Hunts",
     radar: "Deal Radar",
     alerts: "Alerts & Discord",
     extension: "Extension & Sync",
@@ -416,10 +424,18 @@ export function App() {
           {tab === "items" && (
             <ItemsView
               items={items}
+              theme={theme}
               selectedItemId={selectedItemId}
               onSelectItem={setSelectedItemId}
               onItemsChanged={() => void loadAll()}
               onOpenAddModal={() => setAddModalOpen(true)}
+            />
+          )}
+
+          {tab === "ebay_hunts" && (
+            <EbayHuntsView
+              onChanged={() => void loadAll()}
+              onTrackPromoted={openItemInspector}
             />
           )}
 

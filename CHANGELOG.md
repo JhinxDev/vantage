@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-16
+
+### Added
+- **Full-Lifetime Amazon Price History Graphs (Keepa):** Added a caching PNG proxy (`GET /api/items/:id/history-chart?range=all|365|90&theme=dark|light`) backed by Keepa's zero-API-key chart feed plus `All-Time`, `1 Year`, `90 Days`, and `My Snapshots` tabs inside **Cart & Watchlist** for every Amazon item.
+- **eBay Canada Deal Hunts:** Added keyword + code-word product Hunts (`ebay_hunts` and `ebay_hunt_listings` tables) with Canada-only filtering (`LH_PrefLoc=1` / `itemLocationCountry:CA`), condition and Buy-It-Now/Auction filters, junk-word exclusions, live Canada Market Median calculation, Steal/Strong/Fair scoring, Discord steal alerts, and one-click promotion to tracked items.
+- **Zero-API-Key eBay Search Sync + Optional 24/7 Browse API:** Updated `extension/lib/parsers.js` and `extension/content/ebay.js` to parse eBay search results (`.srp-results li.s-card` and `li.s-item`) automatically on Hunt links or manually via **Sync Current Tab**, alongside optional eBay Developer Browse API credentials for scheduled background scans.
+- **4 New MCP Tools (18 Total):** Added `vantage_list_ebay_hunts`, `vantage_create_ebay_hunt`, `vantage_get_ebay_hunt`, and `vantage_research_ebay_hunt` to both Streamable HTTP (`/mcp`) and stdio (`vantage mcp`).
+
+### Fixed
+- **Stale eBay Watchlist Action Links:** Filtered non-product action text such as `"View relisted item"` out of `parseEbayWatchlistPage` and purged legacy null-price placeholder watchlist rows during startup database hygiene.
+
 ## 0.2.1 - 2026-12-16
 
 ### Fixed

@@ -112,6 +112,34 @@ test("Vantage MCP Streamable HTTP & remote proxy expose tools, track items, and 
     })) as { result: { content: Array<{ text: string }> } };
     const overview = JSON.parse(remoteOvRes.result.content[0].text);
     assert.equal(overview.counts.active, 1);
+
+    const huntCreateRes = (await handleMcpRequest(remote, {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: {
+        name: "vantage_create_ebay_hunt",
+        arguments: {
+          query: "Keychron Q1 Pro",
+          includeKeywords: ["wireless"],
+          excludeKeywords: ["box only"],
+          canadaOnly: true,
+          targetPrice: 180,
+        },
+      },
+    })) as { result: { content: Array<{ text: string }> } };
+    const createdHunt = JSON.parse(huntCreateRes.result.content[0].text);
+    assert.equal(createdHunt.hunt.query, "Keychron Q1 Pro");
+    assert.ok(createdHunt.searchUrl.includes("LH_PrefLoc=1"));
+
+    const huntListRes = (await handleMcpRequest(remote, {
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: { name: "vantage_list_ebay_hunts", arguments: {} },
+    })) as { result: { content: Array<{ text: string }> } };
+    const huntsList = JSON.parse(huntListRes.result.content[0].text);
+    assert.equal(huntsList.hunts.length, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();

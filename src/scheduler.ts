@@ -8,9 +8,16 @@ import {
 } from "./collectors/amazon.js";
 import {
   sendDiscordDealAlert,
+  sendDiscordEbayHuntAlert,
   sendDiscordRadarAlert,
 } from "./collectors/discord.js";
 import { fetchEbayItem, parseEbayUrl } from "./collectors/ebay.js";
+import {
+  buildEbayCanadaSearchUrl,
+  evaluateEbayHuntListings,
+  searchEbayBrowseApi,
+  type RawEbaySearchListing,
+} from "./collectors/ebay-hunts.js";
 import {
   fetchCamelTopDrops,
   fetchRedFlagDeals,
@@ -25,7 +32,14 @@ import {
   parsePriceText,
   scoreItemDeal,
 } from "./scoring.js";
-import type { ItemBucket, RadarDeal, TrackedItem, VantageConfig } from "./types.js";
+import type {
+  EbayHunt,
+  EbayHuntListing,
+  ItemBucket,
+  RadarDeal,
+  TrackedItem,
+  VantageConfig,
+} from "./types.js";
 
 export class VantageScheduler {
   private readonly db: VantageDatabase;
@@ -588,97 +602,275 @@ export class VantageScheduler {
       const settings = this.db.getSettings();
       const rules = this.db.listRadarRules();
       const enabledRules = rules.filter((r) => r.enabled);
-      if (enabledRules.length === 0) {
+      const enabledHunts = this.db.getEbayCredentials()
+        ? this.db.listEbayHunts().filter((h) => h.enabled)
+        : [];
+
+      if (enabledRules.length === 0 && enabledHunts.length === 0) {
         return { candidatesScanned: 0, matchedDeals: 0, newDeals: 0, alertsSent: 0, deals: [] };
       }
 
-      const [rfdCandidates, camelCandidates] = await Promise.all([
-        fetchRedFlagDeals(settings.defaultCurrency, this.fetchImpl),
-        fetchCamelTopDrops(settings.defaultRegion, this.fetchImpl),
-      ]);
+      if (enabledRules.length > 0) {
+        const [rfdCandidates, camelCandidates] = await Promise.all([
+          fetchRedFlagDeals(settings.defaultCurrency, this.fetchImpl),
+          fetchCamelTopDrops(settings.defaultRegion, this.fetchImpl),
+        ]);
 
-      const allCandidates = [...rfdCandidates, ...camelCandidates];
-      candidatesScanned = allCandidates.length;
+        const allCandidates = [...rfdCandidates, ...camelCandidates];
+        candidatesScanned = allCandidates.length;
 
-      const matched = matchRadarRules(allCandidates, enabledRules);
-      matchedDeals = matched.length;
-      const webhookUrl = this.db.getDiscordWebhookUrl();
+        const matched = matchRadarRules(allCandidates, enabledRules);
+        matchedDeals = matched.length;
+        const webhookUrl = this.db.getDiscordWebhookUrl();
 
-      for (const m of matched) {
-        const res = this.db.upsertRadarDeal({
-          ruleId: m.rule.id,
-          source: m.candidate.source,
-          externalKey: m.candidate.externalKey,
-          title: m.candidate.title,
-          url: m.candidate.url,
-          merchant: m.candidate.merchant,
-          imageUrl: m.candidate.imageUrl,
-          price: m.candidate.price,
-          currency: m.candidate.currency,
-          communityScore: m.candidate.communityScore,
-          dropPct: m.candidate.dropPct,
-          dealScore: m.dealScore,
-          reasons: m.reasons,
-        });
-        savedDeals.push(res.deal);
+        for (const m of matched) {
+          const res = this.db.upsertRadarDeal({
+            ruleId: m.rule.id,
+            source: m.candidate.source,
+            externalKey: m.candidate.externalKey,
+            title: m.candidate.title,
+            url: m.candidate.url,
+            merchant: m.candidate.merchant,
+            imageUrl: m.candidate.imageUrl,
+            price: m.candidate.price,
+            currency: m.candidate.currency,
+            communityScore: m.candidate.communityScore,
+            dropPct: m.candidate.dropPct,
+            dealScore: m.dealScore,
+            reasons: m.reasons,
+          });
+          savedDeals.push(res.deal);
 
-        if (res.isNew) {
-          newDeals += 1;
-          if (m.rule.notifyDiscord && webhookUrl) {
-            const sendRes = await sendDiscordRadarAlert(
-              webhookUrl,
-              res.deal,
-              m.rule.name,
-              this.fetchImpl,
-            );
-            if (sendRes.ok) {
-              this.db.markRadarDealAlerted(res.deal.id);
-              alertsSent += 1;
-              this.db.recordAlertLog({
-                itemId: null,
-                radarDealId: res.deal.id,
-                channel: "discord",
-                title: res.deal.title,
-                effectivePrice: res.deal.price,
-                currency: res.deal.currency,
-                dealScore: res.deal.dealScore,
-                triggerReason: `Radar Rule: ${m.rule.name}`,
-                status: "sent",
-                detail: `Delivered (HTTP ${sendRes.statusCode ?? 204})`,
-              });
-            } else {
-              this.db.recordAlertLog({
-                itemId: null,
-                radarDealId: res.deal.id,
-                channel: "discord",
-                title: res.deal.title,
-                effectivePrice: res.deal.price,
-                currency: res.deal.currency,
-                dealScore: res.deal.dealScore,
-                triggerReason: `Radar Rule: ${m.rule.name}`,
-                status: "failed",
-                detail: sendRes.error ?? "Discord webhook failed",
-              });
+          if (res.isNew) {
+            newDeals += 1;
+            if (m.rule.notifyDiscord && webhookUrl) {
+              const sendRes = await sendDiscordRadarAlert(
+                webhookUrl,
+                res.deal,
+                m.rule.name,
+                this.fetchImpl,
+              );
+              if (sendRes.ok) {
+                this.db.markRadarDealAlerted(res.deal.id);
+                alertsSent += 1;
+                this.db.recordAlertLog({
+                  itemId: null,
+                  radarDealId: res.deal.id,
+                  channel: "discord",
+                  title: res.deal.title,
+                  effectivePrice: res.deal.price,
+                  currency: res.deal.currency,
+                  dealScore: res.deal.dealScore,
+                  triggerReason: `Radar Rule: ${m.rule.name}`,
+                  status: "sent",
+                  detail: `Delivered (HTTP ${sendRes.statusCode ?? 204})`,
+                });
+              } else {
+                this.db.recordAlertLog({
+                  itemId: null,
+                  radarDealId: res.deal.id,
+                  channel: "discord",
+                  title: res.deal.title,
+                  effectivePrice: res.deal.price,
+                  currency: res.deal.currency,
+                  dealScore: res.deal.dealScore,
+                  triggerReason: `Radar Rule: ${m.rule.name}`,
+                  status: "failed",
+                  detail: sendRes.error ?? "Discord webhook failed",
+                });
+              }
             }
           }
         }
+
+        this.db.recordSyncEvent({
+          source: "radar",
+          bucket: "deal_radar",
+          itemsSeen: candidatesScanned,
+          itemsAdded: newDeals,
+          itemsUpdated: matchedDeals - newDeals,
+          itemsArchived: 0,
+          alertsSent,
+          status: "ok",
+          detail: `Scanned ${candidatesScanned} feed items against ${enabledRules.length} active rule(s)`,
+        });
       }
 
-      this.db.recordSyncEvent({
-        source: "radar",
-        bucket: "deal_radar",
-        itemsSeen: candidatesScanned,
-        itemsAdded: newDeals,
-        itemsUpdated: matchedDeals - newDeals,
-        itemsArchived: 0,
-        alertsSent,
-        status: "ok",
-        detail: `Scanned ${candidatesScanned} feed items against ${enabledRules.length} active rule(s)`,
-      });
+      for (const hunt of enabledHunts) {
+        try {
+          await this.researchEbayHunt(hunt.id);
+        } catch {
+          // Non-fatal: continue other scheduled hunts
+        }
+      }
     } finally {
       this.radarRunning = false;
     }
 
     return { candidatesScanned, matchedDeals, newDeals, alertsSent, deals: savedDeals };
+  }
+
+  async ingestEbayHuntListings(
+    huntId: number,
+    rawListings: RawEbaySearchListing[],
+    source: "extension" | "ebay_api" = "extension",
+  ): Promise<{
+    mode: "extension_sync" | "ebay_api";
+    hunt: EbayHunt;
+    listings: EbayHuntListing[];
+    alertsSent: number;
+    searchUrl: string;
+    soldCompsUrl: string;
+  } | null> {
+    const existing = this.db.getEbayHuntById(huntId);
+    if (!existing) return null;
+
+    const evaluated = evaluateEbayHuntListings(existing, rawListings);
+    const saved = this.db.upsertEbayHuntResearch(huntId, evaluated);
+    const webhookUrl = this.db.getDiscordWebhookUrl();
+    let alertsSent = 0;
+
+    if (saved.hunt.notifyDiscord && webhookUrl) {
+      for (const steal of saved.newSteals.slice(0, 3)) {
+        const res = await sendDiscordEbayHuntAlert(webhookUrl, saved.hunt, steal, this.fetchImpl);
+        if (res.ok) {
+          this.db.markEbayHuntListingAlerted(steal.id);
+          alertsSent += 1;
+          this.db.recordAlertLog({
+            itemId: null,
+            radarDealId: null,
+            channel: "discord",
+            title: steal.title,
+            effectivePrice: steal.landedPrice,
+            currency: steal.currency,
+            dealScore: steal.dealScore,
+            triggerReason: `eBay Canada Hunt: ${saved.hunt.name}`,
+            status: "sent",
+            detail: `Delivered (HTTP ${res.statusCode ?? 204})`,
+          });
+        } else {
+          this.db.recordAlertLog({
+            itemId: null,
+            radarDealId: null,
+            channel: "discord",
+            title: steal.title,
+            effectivePrice: steal.landedPrice,
+            currency: steal.currency,
+            dealScore: steal.dealScore,
+            triggerReason: `eBay Canada Hunt: ${saved.hunt.name}`,
+            status: "failed",
+            detail: res.error ?? "Discord webhook failed",
+          });
+        }
+      }
+    }
+
+    this.db.recordSyncEvent({
+      source,
+      bucket: "ebay_hunt",
+      itemsSeen: rawListings.length,
+      itemsAdded: evaluated.listingCount,
+      itemsUpdated: 0,
+      itemsArchived: 0,
+      alertsSent,
+      status: "ok",
+      detail: `${saved.hunt.name}: ${evaluated.verdict}`,
+    });
+
+    return {
+      mode: source === "ebay_api" ? "ebay_api" : "extension_sync",
+      hunt: saved.hunt,
+      listings: saved.listings,
+      alertsSent,
+      searchUrl: buildEbayCanadaSearchUrl(saved.hunt),
+      soldCompsUrl: buildEbayCanadaSearchUrl(saved.hunt, { soldComps: true }),
+    };
+  }
+
+  async researchEbayHunt(huntId: number): Promise<{
+    mode: "ebay_api" | "extension_research";
+    hunt: EbayHunt;
+    listings: EbayHuntListing[];
+    alertsSent: number;
+    searchUrl: string;
+    soldCompsUrl: string;
+    error?: string;
+  } | null> {
+    const hunt = this.db.getEbayHuntById(huntId);
+    if (!hunt) return null;
+
+    const searchUrl = buildEbayCanadaSearchUrl(hunt);
+    const soldCompsUrl = buildEbayCanadaSearchUrl(hunt, { soldComps: true });
+    const creds = this.db.getEbayCredentials();
+
+    if (!creds) {
+      return {
+        mode: "extension_research",
+        hunt,
+        listings: this.db.listEbayHuntListings(huntId, "active"),
+        alertsSent: 0,
+        searchUrl,
+        soldCompsUrl,
+      };
+    }
+
+    try {
+      const rawListings = await searchEbayBrowseApi(hunt, creds, this.fetchImpl);
+      const ingested = await this.ingestEbayHuntListings(huntId, rawListings, "ebay_api");
+      if (!ingested) return null;
+      return {
+        mode: "ebay_api",
+        hunt: ingested.hunt,
+        listings: ingested.listings,
+        alertsSent: ingested.alertsSent,
+        searchUrl,
+        soldCompsUrl,
+      };
+    } catch (error) {
+      return {
+        mode: "extension_research",
+        hunt,
+        listings: this.db.listEbayHuntListings(huntId, "active"),
+        alertsSent: 0,
+        searchUrl,
+        soldCompsUrl,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  triageEbayHuntListing(
+    listingId: number,
+    nextStatus: EbayHuntListing["status"],
+  ): { listing: EbayHuntListing; trackedItem: TrackedItem | null } | null {
+    const listing = this.db.patchEbayHuntListingStatus(listingId, nextStatus);
+    if (!listing) return null;
+
+    let trackedItem: TrackedItem | null = null;
+    if (nextStatus === "tracked") {
+      const hunt = this.db.getEbayHuntById(listing.huntId);
+      trackedItem = this.db.upsertItem({
+        marketplace: "ebay",
+        region: "CA",
+        externalId: listing.externalId,
+        bucket: "manual",
+        url: listing.url,
+        title: listing.title,
+        imageUrl: listing.imageUrl,
+        currency: listing.currency,
+        listedPrice: listing.listedPrice,
+        shippingCost: listing.shippingCost,
+        listingType: listing.listingType,
+        freshnessStatus: "extension_sync",
+        snapshotSource: "extension",
+      }).item;
+
+      if (hunt?.targetPrice !== null && hunt?.targetPrice !== undefined) {
+        trackedItem =
+          this.db.patchItem(trackedItem.id, { targetPrice: hunt.targetPrice }) ?? trackedItem;
+      }
+    }
+
+    return { listing, trackedItem };
   }
 }

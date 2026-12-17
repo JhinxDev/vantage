@@ -6,6 +6,8 @@ import {
   parseCamelHtml,
 } from "../src/collectors/amazon.js";
 import { parseEbayItemHtml, parseEbayUrl } from "../src/collectors/ebay.js";
+import { evaluateEbayHuntListings } from "../src/collectors/ebay-hunts.js";
+import { buildKeepaChartUrl } from "../src/collectors/keepa.js";
 import {
   matchRadarRules,
   parseCamelTopDropsRss,
@@ -164,4 +166,37 @@ test("parseAmazonProductHtml and parseEbayItemHtml ignore embedded script i18n u
   const parsedEbay = parseEbayItemHtml(ebayInStockWithJsStrings);
   assert.equal(parsedEbay.status, "ok");
   assert.equal(parsedEbay.inStock, true);
+});
+
+test("buildKeepaChartUrl and evaluateEbayHuntListings compute Canada median, junk filtering, and steal tiers", () => {
+  const keepaUrl = buildKeepaChartUrl("B0CB8BH6CR", "CA", "all", "dark");
+  assert.ok(keepaUrl.includes("graph.keepa.com/pricehistory.png"));
+  assert.ok(keepaUrl.includes("asin=B0CB8BH6CR"));
+  assert.ok(keepaUrl.includes("domain=ca"));
+  assert.ok(keepaUrl.includes("range=3650"));
+
+  const huntEval = evaluateEbayHuntListings(
+    {
+      query: "Razer Viper V3 Pro",
+      includeKeywords: ["wireless"],
+      excludeKeywords: ["box only", "for parts"],
+      targetPrice: 110,
+      buyingFormat: "bin",
+      conditionFilter: "any",
+    },
+    [
+      { itemId: "366866125692", title: "Razer Viper V3 Pro Wireless Gaming Mouse", listedPrice: 105, shippingCost: 0, listingType: "fixed" },
+      { itemId: "227634713606", title: "Razer Viper V3 Pro Wireless White", listedPrice: 149.99, shippingCost: 0, listingType: "fixed" },
+      { itemId: "128245415645", title: "Razer Viper V3 Pro Wireless Black", listedPrice: 159.99, shippingCost: 10, listingType: "fixed" },
+      { itemId: "999111222333", title: "Razer Viper V3 Pro Wireless BOX ONLY empty", listedPrice: 15, shippingCost: 0, listingType: "fixed" },
+      { itemId: "999111222334", title: "Razer Viper V3 Pro Wired Cable", listedPrice: 25, shippingCost: 0, listingType: "fixed" },
+    ],
+  );
+
+  assert.equal(huntEval.listingCount, 3);
+  assert.equal(huntEval.marketMedianCad, 149.99);
+  assert.equal(huntEval.lowestLandedCad, 105);
+  assert.equal(huntEval.stealCount, 1);
+  assert.equal(huntEval.listings[0].externalId, "366866125692");
+  assert.equal(huntEval.listings[0].dealTier, "steal");
 });
