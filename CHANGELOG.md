@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-16
+
+### Fixed
+- **Amazon & eBay Stock Detection:** Narrowed `parseAmazonProductHtml` out-of-stock matching to inspect `#availability` / `#outOfStock` (or script-stripped visible text when no price is present) instead of scanning raw embedded JS localization strings (`a11ySizeUnavailabilityText`), and stripped `<script>`/`<style>` blocks before eBay out-of-stock text fallback when JSON-LD does not already confirm `InStock`.
+
 ## 0.2.0 - 2026-12-16
 
 ### Added
