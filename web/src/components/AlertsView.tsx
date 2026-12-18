@@ -14,12 +14,12 @@ const PRESETS: Array<{ id: SensitivityPreset; title: string; desc: string }> = [
   {
     id: "strict",
     title: "Strict (Steals Only)",
-    desc: "Target hit, New All-Time Low, within 3% of ATL + >=15% below 90d median, or >=25% below 90d median.",
+    desc: "Deal Score 80/100+ (or your custom target price hit). Ignores shallow All-Time Lows and minor drops.",
   },
   {
     id: "strong",
     title: "Strong Deals",
-    desc: "Alerts on Score 65+ (within 8% of All-Time Low or >=18% below 90d median).",
+    desc: "Alerts on Deal Score 65/100+ (or your custom target price hit).",
   },
   {
     id: "target_only",

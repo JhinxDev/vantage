@@ -299,16 +299,11 @@ export function scoreItemDeal(input: ScoreInput): DealScoreResult {
   const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
 
   let tier: DealTier = "mediocre";
-  const strictStealQualified =
-    targetHit ||
-    isNewAtl ||
-    (within3PctAtl && (dropBelowMedianPct ?? 0) >= 15) ||
-    (dropBelowMedianPct ?? 0) >= 25 ||
-    clampedScore >= 80;
+  const strictStealQualified = clampedScore >= 80 || targetHit;
 
   if (strictStealQualified) {
     tier = "steal";
-  } else if (clampedScore >= 65 || (dropBelowMedianPct ?? 0) >= 18 || (atlDeltaPct !== null && atlDeltaPct <= 8)) {
+  } else if (clampedScore >= 65) {
     tier = "strong";
   } else if (clampedScore >= 35 || (dropBelowMedianPct ?? 0) >= 8) {
     tier = "watch";
@@ -419,9 +414,15 @@ export function evaluateAlertDecision(
   if (preset === "target_only") {
     thresholdMet = scoreResult.targetHit;
   } else if (preset === "strong") {
-    thresholdMet = scoreResult.tier === "steal" || scoreResult.tier === "strong";
+    thresholdMet =
+      scoreResult.targetHit ||
+      scoreResult.score >= 65 ||
+      scoreResult.tier === "steal" ||
+      scoreResult.tier === "strong";
   } else {
-    thresholdMet = scoreResult.tier === "steal";
+    thresholdMet =
+      scoreResult.targetHit ||
+      (scoreResult.tier === "steal" && scoreResult.score >= 80);
   }
 
   if (!thresholdMet) {

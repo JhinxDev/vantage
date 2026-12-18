@@ -199,4 +199,48 @@ test("buildKeepaChartUrl and evaluateEbayHuntListings compute Canada median, jun
   assert.equal(huntEval.stealCount, 1);
   assert.equal(huntEval.listings[0].externalId, "366866125692");
   assert.equal(huntEval.listings[0].dealTier, "steal");
+
+  // Sibling 80/100+ gate check: 20% below median with paid shipping scores 70 -> strong, NOT steal
+  const sub80Eval = evaluateEbayHuntListings(
+    {
+      query: "Mechanical Keyboard",
+      includeKeywords: [],
+      excludeKeywords: [],
+      targetPrice: null,
+      buyingFormat: "bin",
+      conditionFilter: "any",
+    },
+    [
+      { itemId: "111000111001", title: "Mechanical Keyboard A", listedPrice: 100, shippingCost: 20, listingType: "fixed" }, // 120 landed (20% below 150) => 40 + 30 = 70
+      { itemId: "111000111002", title: "Mechanical Keyboard B", listedPrice: 150, shippingCost: 0, listingType: "fixed" },
+      { itemId: "111000111003", title: "Mechanical Keyboard C", listedPrice: 180, shippingCost: 0, listingType: "fixed" },
+    ],
+  );
+  const sub80Listing = sub80Eval.listings.find((l) => l.externalId === "111000111001");
+  assert.ok(sub80Listing);
+  assert.equal(sub80Listing.dealScore, 70);
+  assert.equal(sub80Listing.dealTier, "strong");
+  assert.equal(sub80Eval.stealCount, 0);
+
+  // 25%+ below median (40 + 40 = 80) IS a steal
+  const steal80Eval = evaluateEbayHuntListings(
+    {
+      query: "Mechanical Keyboard",
+      includeKeywords: [],
+      excludeKeywords: [],
+      targetPrice: null,
+      buyingFormat: "bin",
+      conditionFilter: "any",
+    },
+    [
+      { itemId: "222000222001", title: "Mechanical Keyboard Deep Drop", listedPrice: 90, shippingCost: 20, listingType: "fixed" }, // 110 landed (26.7% below 150) => 40 + 40 = 80
+      { itemId: "222000222002", title: "Mechanical Keyboard B", listedPrice: 150, shippingCost: 0, listingType: "fixed" },
+      { itemId: "222000222003", title: "Mechanical Keyboard C", listedPrice: 180, shippingCost: 0, listingType: "fixed" },
+    ],
+  );
+  const steal80Listing = steal80Eval.listings.find((l) => l.externalId === "222000222001");
+  assert.ok(steal80Listing);
+  assert.equal(steal80Listing.dealScore, 80);
+  assert.equal(steal80Listing.dealTier, "steal");
+  assert.equal(steal80Eval.stealCount, 1);
 });

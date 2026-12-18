@@ -522,8 +522,8 @@ export function ItemsView({
                       className="v-input w-full px-3 py-1.5"
                     >
                       <option value="default">Use Global Default</option>
-                      <option value="strict">Strict (Steals Only)</option>
-                      <option value="strong">Strong Deals</option>
+                      <option value="strict">Strict (80+ Steals Only)</option>
+                      <option value="strong">Strong Deals (65+)</option>
                       <option value="target_only">Target Price Only</option>
                       <option value="muted">Muted</option>
                     </select>

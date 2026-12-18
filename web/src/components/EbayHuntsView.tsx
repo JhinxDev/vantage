@@ -662,7 +662,9 @@ export function EbayHuntsView({ onChanged, onTrackPromoted }: EbayHuntsViewProps
                             {listing.reasons.join(" · ")}
                             {listing.shippingCost > 0
                               ? ` · +${formatCurrency(listing.shippingCost, listing.currency)} ship`
-                              : " · Free shipping"}
+                              : listing.reasons.includes("Free shipping")
+                                ? ""
+                                : " · Free shipping"}
                           </div>
                         </div>
                       </div>
