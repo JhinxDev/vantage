@@ -140,7 +140,7 @@ export function OverviewView({
           <div>
             <h2 className="text-base font-semibold tracking-tight">Steals Right Now</h2>
             <p className="mt-0.5 text-sm" style={{ color: "var(--text-secondary)" }}>
-              Only items meeting your strict All-Time Low, 90-day median drop, or target price thresholds.
+              Only items hitting a Deal Score of 80/100+ or your custom target price.
             </p>
           </div>
         </div>
@@ -150,7 +150,7 @@ export function OverviewView({
             <div className="flex items-start gap-3">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--emerald)" }} />
               <div>
-                <div className="text-sm font-medium">No mediocre alerts — nothing is at steal territory yet</div>
+                <div className="text-sm font-medium">No mediocre alerts: nothing is at 80/100+ steal territory yet</div>
                 <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
                   {data.counts.active === 0
                     ? "Connect the browser extension or paste a product URL to start tracking your Amazon Cart and eBay Watchlist."

@@ -239,21 +239,22 @@ export function evaluateEbayHuntListings(
       reasons.push("Free shipping");
     }
 
+    const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
     // Avoid treating $1 early auction bids as instant steals unless they also meet fixed/target criteria
     const isSteal =
       targetHit ||
-      (pctBelowMedian !== null && pctBelowMedian >= 20 && (item.listingType === "fixed" || item.landedPrice >= 15));
+      (clampedScore >= 80 && (item.listingType === "fixed" || item.landedPrice >= 15));
 
     let tier: EbayListingTier = "fair";
     if (isSteal) {
       tier = "steal";
-    } else if (pctBelowMedian !== null && pctBelowMedian >= 10) {
+    } else if (clampedScore >= 65 || (pctBelowMedian !== null && pctBelowMedian >= 10)) {
       tier = "strong";
     } else if (pctBelowMedian !== null && pctBelowMedian <= -12) {
       tier = "overpriced";
     }
 
-    item.dealScore = Math.max(0, Math.min(100, Math.round(score)));
+    item.dealScore = clampedScore;
     item.dealTier = tier;
     item.reasons = reasons;
   }

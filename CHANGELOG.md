@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-18
+
+### Fixed
+- **Strict 80/100+ Deal Score Gate for Steals:** Tightened `scoreItemDeal` and `evaluateAlertDecision` so `steal` tier classification and `Strict (Steals Only)` Discord alerts only trigger at a **Deal Score of 80/100+** (or when your explicit custom Target Price is hit), stopping shallow All-Time Lows and moderate drops below 80/100 from firing noisy alerts.
+- **eBay Canada Hunts 80/100+ Parity:** Updated `evaluateEbayHuntListings` to compute `dealScore` before assigning `dealTier`, requiring `80/100+` (or an explicit Hunt Target Price hit) for `steal` classification and Discord Hunt alerts.
+- **Dashboard & Documentation Alignment:** Updated threshold descriptions in **Alerts & Discord**, **Overview**, **Cart & Watchlist**, and `README.md`, and eliminated the duplicate `"Free shipping · Free shipping"` label in **eBay Canada Hunts**.
+
 ## 0.3.0 - 2026-12-16
 
 ### Added

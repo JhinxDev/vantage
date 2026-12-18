@@ -22,7 +22,7 @@
   </p>
 </div>
 
-**Vantage** (`v0.3.0`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, and inspect full-lifetime Amazon price history before you buy.
+**Vantage** (`v0.3.1`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, and inspect full-lifetime Amazon price history before you buy.
 
 <div align="center">
   <img src="docs/screenshots/overview.png" alt="Vantage Overview showing tracked items, active steals, and 14-day cart value history" width="960" />
@@ -118,8 +118,8 @@ Every tracked item receives an explainable **0 to 100 Deal Score** based on prox
 
 | Preset | When Discord Alerts Fire |
 | --- | --- |
-| **Strict (Steals Only)** *(default)* | Custom target price hit, New All-Time Low, within 3% of ATL paired with >=15% below 90-day median, or >=25% below 90-day median (`Score >= 80`) |
-| **Strong Deals** | `Score >= 65` (within 8% of ATL or >=18% below 90-day median) |
+| **Strict (Steals Only)** *(default)* | Deal Score >= 80/100 (or your custom target price hit). Shallow All-Time Lows and minor drops below 80/100 are ignored. |
+| **Strong Deals** | Deal Score >= 65/100 (or your custom target price hit) |
 | **Target Price Only** | Only when landed price drops at or below your custom target price |
 | **Muted** | Records price history silently without sending Discord webhooks |
 
