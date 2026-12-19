@@ -40,6 +40,10 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
         { status: 200 },
       );
     }
+    if (url.includes("graph.keepa.com/pricehistory.png")) {
+      const fakePng = Buffer.alloc(400, 0x89);
+      return new Response(fakePng, { status: 200, headers: { "content-type": "image/png" } });
+    }
     return new Response("", { status: 404 });
   };
 
@@ -80,6 +84,16 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
 
     const tokenRes = await fetch(`${baseUrl}/api/settings/token`, { method: "POST" }).then((r) => r.json());
     assert.ok(tokenRes.token.startsWith("vtg_"));
+
+    const verifyBad = await fetch(`${baseUrl}/api/sync/verify`, {
+      headers: { authorization: "Bearer wrong_token" },
+    });
+    assert.equal(verifyBad.status, 401);
+
+    const verifyOk = await fetch(`${baseUrl}/api/sync/verify`, {
+      headers: { authorization: `Bearer ${tokenRes.token}` },
+    }).then((r) => r.json());
+    assert.equal(verifyOk.ok, true);
 
     // 4. Sync Amazon Cart via Bearer token -> should bootstrap Camel baseline ($140 ATL / $210 avg) & fire Discord steal alert at $134.99
     const syncRes = await fetch(`${baseUrl}/api/sync/amazon`, {
@@ -133,6 +147,61 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
     assert.equal(zipRes.status, 200);
     const zipBuf = Buffer.from(await zipRes.arrayBuffer());
     assert.equal(zipBuf.readUInt16LE(0), 0x4b50); // 'PK'
+
+    // 8. Full-lifetime Keepa chart proxy on synced Amazon item
+    const itemsAfter = await fetch(`${baseUrl}/api/items?status=all`).then((r) => r.json());
+    const amazonItemId = itemsAfter.items[0].id;
+    const chartRes = await fetch(`${baseUrl}/api/items/${amazonItemId}/history-chart?range=all&theme=dark`);
+    assert.equal(chartRes.status, 200);
+    assert.equal(chartRes.headers.get("content-type"), "image/png");
+
+    // 9. eBay Canada Hunt: create, ingest extension search results, verify Discord steal alert + Track promotion
+    const huntRes = await fetch(`${baseUrl}/api/hunts/ebay`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Viper V3 Pro (CA)",
+        query: "Razer Viper V3 Pro",
+        includeKeywords: ["wireless"],
+        excludeKeywords: ["box only"],
+        canadaOnly: true,
+        targetPrice: 115,
+      }),
+    }).then((r) => r.json());
+    assert.ok(huntRes.searchUrl.includes("LH_PrefLoc=1"));
+    const huntId = huntRes.hunt.id;
+
+    const ingestRes = await fetch(`${baseUrl}/api/hunts/ebay/${huntId}/ingest`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${tokenRes.token}`,
+      },
+      body: JSON.stringify({
+        listings: [
+          { itemId: "366866125692", title: "Razer Viper V3 Pro Wireless Mouse", listedPrice: 99.99, shippingCost: 0, listingType: "fixed" },
+          { itemId: "227634713606", title: "Razer Viper V3 Pro Wireless White", listedPrice: 149.99, shippingCost: 10, listingType: "fixed" },
+          { itemId: "227634713607", title: "Razer Viper V3 Pro Wireless BOX ONLY", listedPrice: 20, shippingCost: 0, listingType: "fixed" },
+        ],
+      }),
+    }).then((r) => r.json());
+    assert.equal(ingestRes.ok, true);
+    assert.equal(ingestRes.hunt.listingCount, 2);
+    assert.equal(ingestRes.hunt.stealCount, 1);
+    assert.equal(ingestRes.alertsSent, 1);
+    assert.equal(discordRequests.length, 3);
+
+    const promoteRes = await fetch(
+      `${baseUrl}/api/hunts/ebay/listings/${ingestRes.listings[0].id}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: "tracked" }),
+      },
+    ).then((r) => r.json());
+    assert.equal(promoteRes.listing.status, "tracked");
+    assert.equal(promoteRes.trackedItem.externalId, "366866125692");
+    assert.equal(promoteRes.trackedItem.bucket, "manual");
   } finally {
     scheduler.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));

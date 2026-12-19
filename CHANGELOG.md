@@ -6,6 +6,53 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-18
+
+### Fixed
+- **Strict 80/100+ Deal Score Gate for Steals:** Tightened `scoreItemDeal` and `evaluateAlertDecision` so `steal` tier classification and `Strict (Steals Only)` Discord alerts only trigger at a **Deal Score of 80/100+** (or when your explicit custom Target Price is hit), stopping shallow All-Time Lows and moderate drops below 80/100 from firing noisy alerts.
+- **eBay Canada Hunts 80/100+ Parity:** Updated `evaluateEbayHuntListings` to compute `dealScore` before assigning `dealTier`, requiring `80/100+` (or an explicit Hunt Target Price hit) for `steal` classification and Discord Hunt alerts.
+- **Dashboard & Documentation Alignment:** Updated threshold descriptions in **Alerts & Discord**, **Overview**, **Cart & Watchlist**, and `README.md`, and eliminated the duplicate `"Free shipping · Free shipping"` label in **eBay Canada Hunts**.
+
+## 0.3.0 - 2026-12-16
+
+### Added
+- **Full-Lifetime Amazon Price History Graphs (Keepa):** Added a caching PNG proxy (`GET /api/items/:id/history-chart?range=all|365|90&theme=dark|light`) backed by Keepa's zero-API-key chart feed plus `All-Time`, `1 Year`, `90 Days`, and `My Snapshots` tabs inside **Cart & Watchlist** for every Amazon item.
+- **eBay Canada Deal Hunts:** Added keyword + code-word product Hunts (`ebay_hunts` and `ebay_hunt_listings` tables) with Canada-only filtering (`LH_PrefLoc=1` / `itemLocationCountry:CA`), condition and Buy-It-Now/Auction filters, junk-word exclusions, live Canada Market Median calculation, Steal/Strong/Fair scoring, Discord steal alerts, and one-click promotion to tracked items.
+- **Zero-API-Key eBay Search Sync + Optional 24/7 Browse API:** Updated `extension/lib/parsers.js` and `extension/content/ebay.js` to parse eBay search results (`.srp-results li.s-card` and `li.s-item`) automatically on Hunt links or manually via **Sync Current Tab**, alongside optional eBay Developer Browse API credentials for scheduled background scans.
+- **4 New MCP Tools (18 Total):** Added `vantage_list_ebay_hunts`, `vantage_create_ebay_hunt`, `vantage_get_ebay_hunt`, and `vantage_research_ebay_hunt` to both Streamable HTTP (`/mcp`) and stdio (`vantage mcp`).
+
+### Fixed
+- **Stale eBay Watchlist Action Links:** Filtered non-product action text such as `"View relisted item"` out of `parseEbayWatchlistPage` and purged legacy null-price placeholder watchlist rows during startup database hygiene.
+
+## 0.2.1 - 2026-12-16
+
+### Fixed
+- **Amazon & eBay Stock Detection:** Narrowed `parseAmazonProductHtml` out-of-stock matching to inspect `#availability` / `#outOfStock` (or script-stripped visible text when no price is present) instead of scanning raw embedded JS localization strings (`a11ySizeUnavailabilityText`), and stripped `<script>`/`<style>` blocks before eBay out-of-stock text fallback when JSON-LD does not already confirm `InStock`.
+
+## 0.2.0 - 2026-12-16
+
+### Added
+- **Built-in MCP Server (Streamable HTTP + Stdio):** Added zero-dependency JSON-RPC 2.0 MCP support via `POST /mcp` (with optional `VANTAGE_MCP_REQUIRE_AUTH=true` Bearer protection) and `vantage mcp` / `npm run mcp` (supporting both remote `VANTAGE_URL` proxy mode and local SQLite mode), exposing 14 tools for items, target prices, refreshes, Deal Radar rules/deals, alerts, and sync logs.
+- **MCP Setup Card:** Added a copyable `/mcp` endpoint panel inside **Extension & Sync**.
+
+### Fixed
+- **Clean Amazon Titles & Thumbnails:** Updated the companion extension (`extension/lib/parsers.js`), live collectors (`src/collectors/amazon.ts`), and database startup hygiene to strip trailing `"Opens in a new tab"` accessibility text, deduplicate `.a-truncate-full`/`.a-truncate-cut` concatenation, and reject `loadIndicators` / `.gif` loading spinners in favor of real product images.
+- **Resilient eBay Watchlist Sync:** Rewrote `parseEbayWatchlistPage` with an anchor-first `/itm/<id>` card walker (ignoring carousels and page chrome), added `MutationObserver` + staged hydration retries in `extension/content/ebay.js`, broadened `/mye/*` manifest URL matches, and prevented transient empty hydration reads from archiving active watchlist items.
+- **Honest Day-1 Deal Scoring:** Items with fewer than 2 observed days and no external historical baseline now report `unknown` (`Building price history baseline`) instead of treating a single initial snapshot as a 90-day median (`mediocre`), while still triggering `steal` alerts if a custom target price is met.
+
+## 0.1.2 - 2026-12-16
+
+### Improved
+- **Sidebar Polish & Version Placement:** Removed the sub-label underneath the top-left `Vantage` wordmark and moved the `v0.1.2 · <region>` indicator cleanly into the sidebar footer.
+- **Live RedFlagDeals Atom & Camel Top Drops Support:** Upgraded `parseRedFlagDealsRss` to parse RedFlagDeals' live Atom `<entry>` XML feeds (with `<media:thumbnail>` images) alongside RSS 2.0 `<item>` feeds, improved Camel Top Drops current-price extraction (`to $X`), and added Camel ASIN promotion when tracking Radar deals.
+- **Sidebar Views Consistency:** Synced `Alerts & Discord` form state cleanly when `/api/settings` updates, removed duplicate `+ Add URL` action in `Cart & Watchlist`, added 1-click starter keyword presets in `Deal Radar`, and added live API Token / Discord Webhook status indicators in `Extension & Sync`.
+
+## 0.1.1 - 2026-12-16
+
+### Fixed
+- **Companion Extension Popup Persistence:** Persist Server URL and API token drafts on input and save final credentials to `chrome.storage.local` *before* invoking `chrome.permissions.request()` so Chrome/Edge closing the popup on the permission prompt never wipes saved settings.
+- **Bearer Token Verification Endpoint:** Added `GET /api/sync/verify` so the companion extension popup verifies both server reachability and API token validity immediately on open and save.
+
 ## 0.1.0 - 2026-12-16
 
 ### Added

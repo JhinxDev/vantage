@@ -11,6 +11,13 @@ interface RadarViewProps {
   onChanged: () => void;
 }
 
+const STARTER_PRESETS: Array<{ name: string; keywords: string; exclude: string; minDrop: string }> = [
+  { name: "NVMe & Storage", keywords: "nvme, ssd, sn850x, 990 pro", exclude: "enclosure, case, adapter", minDrop: "20" },
+  { name: "PC & Homelab", keywords: "mini pc, optiplex, ddr5, synology, unifi", exclude: "cable, sticker", minDrop: "15" },
+  { name: "Audio & Peripherals", keywords: "mx master, keychron, sony wh-1000xm, airpods", exclude: "case, earpads, skin", minDrop: "20" },
+  { name: "Monitors", keywords: "oled, qd-oled, 4k monitor, 27 inch, 32 inch", exclude: "arm, mount, stand", minDrop: "20" },
+];
+
 export function RadarView({ rules, deals, currency, onChanged }: RadarViewProps) {
   const [name, setName] = useState("");
   const [keywords, setKeywords] = useState("");
@@ -112,8 +119,32 @@ export function RadarView({ rules, deals, currency, onChanged }: RadarViewProps)
         </div>
 
         <form onSubmit={handleCreateRule} className="v-subcard flex flex-col gap-3 p-4">
-          <div className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>
-            New Radar Rule
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>
+              New Radar Rule
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {STARTER_PRESETS.map((preset) => (
+                <button
+                  key={preset.name}
+                  type="button"
+                  onClick={() => {
+                    setName(preset.name);
+                    setKeywords(preset.keywords);
+                    setExcludes(preset.exclude);
+                    setMinDropPct(preset.minDrop);
+                  }}
+                  className="v-btn rounded-md border px-2 py-0.5 text-xs"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  + {preset.name}
+                </button>
+              ))}
+            </div>
           </div>
           <input
             type="text"

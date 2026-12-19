@@ -1,7 +1,7 @@
 import { getRegionConfig, regionFromHostname } from "../config.js";
 import { parsePriceText } from "../scoring.js";
 import type { RegionCode } from "../types.js";
-import { decodeHtmlEntities, type FetchLike } from "./amazon.js";
+import { decodeHtmlEntities, sanitizeImageUrl, sanitizeProductTitle, type FetchLike } from "./amazon.js";
 
 const EBAY_HEADERS = {
   "user-agent":
@@ -74,6 +74,7 @@ export function parseEbayItemHtml(html: string): EbayItemCheckResult {
   let title: string | null = null;
   let imageUrl: string | null = null;
   let listedPrice: number | null = null;
+  let jsonLdInStock: boolean | null = null;
   let inStock = true;
 
   // Prefer JSON-LD Product block when present
@@ -92,8 +93,14 @@ export function parseEbayItemHtml(html: string): EbayItemCheckResult {
           if (offers.price !== undefined) {
             listedPrice = parsePriceText(offers.price);
           }
-          if (typeof offers.availability === "string" && /OutOfStock|SoldOut|Discontinued/i.test(offers.availability)) {
-            inStock = false;
+          if (typeof offers.availability === "string") {
+            if (/OutOfStock|SoldOut|Discontinued/i.test(offers.availability)) {
+              jsonLdInStock = false;
+              inStock = false;
+            } else if (/InStock/i.test(offers.availability)) {
+              jsonLdInStock = true;
+              inStock = true;
+            }
           }
         }
       }
@@ -123,7 +130,15 @@ export function parseEbayItemHtml(html: string): EbayItemCheckResult {
     }
   }
 
-  if (/This listing has ended|Bidding has ended|Out of stock|This item is out of stock/i.test(html)) {
+  const visibleEbayHtml = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+
+  if (
+    jsonLdInStock !== true &&
+    /This listing has ended|Bidding has ended|This item is out of stock/i.test(visibleEbayHtml)
+  ) {
     inStock = false;
   }
 
@@ -150,8 +165,8 @@ export function parseEbayItemHtml(html: string): EbayItemCheckResult {
 
   return {
     status: "ok",
-    title,
-    imageUrl,
+    title: title ? sanitizeProductTitle(title) : null,
+    imageUrl: sanitizeImageUrl(imageUrl),
     listedPrice,
     shippingCost,
     inStock,

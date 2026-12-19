@@ -10,6 +10,9 @@ export type FreshnessStatus =
   | "stale";
 export type DealTier = "steal" | "strong" | "watch" | "mediocre" | "unknown";
 export type ItemStatus = "active" | "archived" | "purchased";
+export type EbayConditionFilter = "any" | "new" | "open_box" | "used" | "refurbished";
+export type EbayBuyingFormat = "all" | "bin" | "auction";
+export type EbayListingTier = "steal" | "strong" | "fair" | "overpriced";
 
 export interface MarketplaceRegionConfig {
   region: RegionCode;
@@ -165,6 +168,53 @@ export interface AppSettings {
   discordWebhookMasked: string | null;
   apiTokenConfigured: boolean;
   apiTokenHint: string | null;
+  ebayApiConfigured: boolean;
+}
+
+export interface EbayHunt {
+  id: number;
+  name: string;
+  query: string;
+  includeKeywords: string[];
+  excludeKeywords: string[];
+  canadaOnly: boolean;
+  conditionFilter: EbayConditionFilter;
+  buyingFormat: EbayBuyingFormat;
+  targetPrice: number | null;
+  notifyDiscord: boolean;
+  enabled: boolean;
+  marketMedianCad: number | null;
+  lowestLandedCad: number | null;
+  stealCount: number;
+  listingCount: number;
+  verdict: string | null;
+  lastResearchedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EbayHuntListing {
+  id: number;
+  huntId: number;
+  externalId: string;
+  title: string;
+  url: string;
+  imageUrl: string | null;
+  conditionLabel: string | null;
+  listingType: "fixed" | "auction";
+  listedPrice: number;
+  shippingCost: number;
+  landedPrice: number;
+  currency: string;
+  pctBelowMedian: number | null;
+  dealScore: number;
+  dealTier: EbayListingTier;
+  reasons: string[];
+  isSoldComp: boolean;
+  status: "active" | "tracked" | "dismissed";
+  alertedAt: string | null;
+  discoveredAt: string;
+  updatedAt: string;
 }
 
 export interface DealScoreResult {

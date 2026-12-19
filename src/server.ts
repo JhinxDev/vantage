@@ -3,18 +3,32 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  fetchAmazonProduct,
-  fetchCamelBaseline,
-  parseAmazonUrl,
+  sanitizeImageUrl,
+  sanitizeProductTitle,
   type FetchLike,
 } from "./collectors/amazon.js";
 import { isValidDiscordWebhookUrl, sendDiscordTestAlert } from "./collectors/discord.js";
-import { fetchEbayItem, parseEbayUrl } from "./collectors/ebay.js";
+import { buildEbayCanadaSearchUrl, type RawEbaySearchListing } from "./collectors/ebay-hunts.js";
+import {
+  fetchKeepaChartPng,
+  normalizeChartTheme,
+  normalizeKeepaRange,
+} from "./collectors/keepa.js";
 import { getRegionConfig, normalizeRegion } from "./config.js";
 import type { UpsertTrackedItemInput, VantageDatabase } from "./db.js";
+import { createLocalMcpBackend, handleMcpRequest, type JsonRpcRequest } from "./mcp.js";
 import type { VantageScheduler } from "./scheduler.js";
 import { parseCouponText, parsePriceText } from "./scoring.js";
-import type { ItemBucket, ItemStatus, RegionCode, SensitivityPreset, TrackedItem, VantageConfig } from "./types.js";
+import type {
+  EbayBuyingFormat,
+  EbayConditionFilter,
+  EbayHuntListing,
+  ItemBucket,
+  ItemStatus,
+  SensitivityPreset,
+  TrackedItem,
+  VantageConfig,
+} from "./types.js";
 import { VANTAGE_REVISION, VANTAGE_VERSION } from "./version.js";
 
 const MIME_TYPES: Record<string, string> = {
@@ -40,7 +54,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
+async function readRawJson(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -53,7 +67,11 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): P
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
-  const parsed = JSON.parse(raw);
+  return JSON.parse(raw);
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
+  const parsed = await readRawJson(req, maxBytes);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("Expected JSON object");
   }
@@ -75,6 +93,40 @@ function extractBearerToken(req: IncomingMessage): string | null {
   if (!auth) return null;
   const match = auth.match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : null;
+}
+
+function parseKeywordList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((k) => String(k).trim()).filter(Boolean);
+  }
+  return String(raw ?? "")
+    .split(",")
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
+
+function mapRawEbayListings(rawList: unknown[]): RawEbaySearchListing[] {
+  const out: RawEbaySearchListing[] = [];
+  for (const entry of rawList) {
+    const raw = (entry ?? {}) as Record<string, unknown>;
+    const itemId = String(raw.itemId ?? raw.externalId ?? "").trim();
+    if (!/^\d{9,15}$/.test(itemId)) continue;
+    const listedPrice = parsePriceText(raw.listedPrice as string | number | undefined);
+    const shippingCost = parsePriceText(raw.shippingCost as string | number | undefined) ?? 0;
+    out.push({
+      itemId,
+      title: String(raw.title ?? "").trim(),
+      url: typeof raw.url === "string" ? raw.url : undefined,
+      imageUrl: typeof raw.imageUrl === "string" ? raw.imageUrl : null,
+      conditionLabel: typeof raw.conditionLabel === "string" ? raw.conditionLabel : null,
+      listingType: raw.listingType === "auction" ? "auction" : "fixed",
+      listedPrice,
+      shippingCost,
+      currency: typeof raw.currency === "string" ? raw.currency : "CAD",
+      isSoldComp: Boolean(raw.isSoldComp),
+    });
+  }
+  return out;
 }
 
 export interface VantageServerOptions {
@@ -105,6 +157,7 @@ export function createVantageServer(options: VantageServerOptions): Server {
   const extensionZipPath = resolve(
     options.extensionZipPath ?? resolve(rootDir, "dist", "extension", "vantage-extension.zip"),
   );
+  const mcpBackend = createLocalMcpBackend(db, scheduler);
   const startedAt = Date.now();
 
   return createServer(async (req, res) => {
@@ -191,178 +244,58 @@ export function createVantageServer(options: VantageServerOptions): Server {
         }
 
         const body = await readJsonBody(req);
-        const rawUrl = String(body.url ?? "").trim();
-        if (!rawUrl) {
-          sendJson(res, 400, { error: "Product URL is required" });
-          return;
-        }
-
-        const settings = db.getSettings();
-        const amazonParsed = parseAmazonUrl(rawUrl, settings.defaultRegion);
-        const ebayParsed = amazonParsed ? null : parseEbayUrl(rawUrl, settings.defaultRegion);
-
-        if (!amazonParsed && !ebayParsed) {
-          sendJson(res, 400, { error: "Only supported Amazon or eBay product URLs can be tracked" });
-          return;
-        }
-
-        const targetPrice =
-          body.targetPrice !== undefined && body.targetPrice !== null && body.targetPrice !== ""
-            ? parsePriceText(body.targetPrice as string | number)
-            : null;
-        const bucket = (String(body.bucket || "manual") as ItemBucket);
-
-        if (amazonParsed) {
-          const regionCfg = getRegionConfig(amazonParsed.region);
-          const providedTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
-          const providedPrice =
-            body.listedPrice !== undefined ? parsePriceText(body.listedPrice as string | number) : null;
-          const providedCoupon =
-            typeof body.couponText === "string"
-              ? parseCouponText(body.couponText, providedPrice)
-              : typeof body.couponDiscount === "number"
-                ? body.couponDiscount
-                : 0;
-
-          let title = providedTitle ?? `Amazon Item ${amazonParsed.asin}`;
-          let imageUrl = typeof body.imageUrl === "string" ? body.imageUrl : null;
-          let listedPrice = providedPrice;
-          let couponDiscount = providedCoupon;
-          let couponText = typeof body.couponText === "string" ? body.couponText : null;
-          let inStock = body.inStock !== false;
-          let isPrime = Boolean(body.isPrime);
-          let freshness: UpsertTrackedItemInput["freshnessStatus"] =
-            providedPrice !== null ? "extension_sync" : "baseline_only";
-          let snapshotSource: UpsertTrackedItemInput["snapshotSource"] =
-            providedPrice !== null ? "extension" : "manual";
-
-          if (providedPrice === null) {
-            const check = await fetchAmazonProduct(amazonParsed.asin, amazonParsed.region, fetchImpl);
-            if (check.status === "ok") {
-              title = check.title ?? title;
-              imageUrl = check.imageUrl ?? imageUrl;
-              listedPrice = check.listedPrice;
-              couponDiscount = check.couponDiscount;
-              couponText = check.couponText;
-              inStock = check.inStock;
-              isPrime = check.isPrime;
-              freshness = "live_check";
-              snapshotSource = "live_check";
-            } else if (check.status === "throttled") {
-              freshness = "throttled";
-            }
-          }
-
-          const baseline = await fetchCamelBaseline(amazonParsed.asin, amazonParsed.region, fetchImpl);
-          if (baseline.title && title.startsWith("Amazon Item ")) {
-            title = baseline.title;
-          }
-
-          const upsertRes = db.upsertItem({
-            marketplace: "amazon",
-            region: amazonParsed.region,
-            externalId: amazonParsed.asin,
-            bucket,
-            url: amazonParsed.canonicalUrl,
-            title,
-            imageUrl,
-            currency: regionCfg.currency,
-            quantity: typeof body.quantity === "number" ? body.quantity : 1,
-            listedPrice,
-            couponDiscount,
-            couponText,
-            shippingCost: typeof body.shippingCost === "number" ? body.shippingCost : 0,
-            inStock,
-            isPrime,
-            freshnessStatus: freshness,
-            snapshotSource,
-            camelAtlPrice: baseline.camelAtlPrice,
-            camelAvg90d: baseline.camelAvg90d,
-          });
-
-          const finalItem =
-            targetPrice !== null
-              ? (db.patchItem(upsertRes.item.id, { targetPrice }) ?? upsertRes.item)
-              : upsertRes.item;
-
-          await scheduler.evaluateAndNotifyItem(finalItem);
-          sendJson(res, upsertRes.created ? 201 : 200, { item: db.getItemById(finalItem.id) });
-          return;
-        }
-
-        // eBay item
-        const parsed = ebayParsed!;
-        const regionCfg = getRegionConfig(parsed.region);
-        const providedTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim() : null;
-        const providedPrice =
-          body.listedPrice !== undefined ? parsePriceText(body.listedPrice as string | number) : null;
-
-        let title = providedTitle ?? `eBay Item ${parsed.itemId}`;
-        let imageUrl = typeof body.imageUrl === "string" ? body.imageUrl : null;
-        let listedPrice = providedPrice;
-        let shippingCost =
-          body.shippingCost !== undefined ? (parsePriceText(body.shippingCost as string | number) ?? 0) : 0;
-        let inStock = body.inStock !== false;
-        let listingType: "fixed" | "auction" | "unknown" =
-          body.listingType === "auction" ? "auction" : body.listingType === "fixed" ? "fixed" : "unknown";
-        let auctionEndsAt = typeof body.auctionEndsAt === "string" ? body.auctionEndsAt : null;
-        let freshness: UpsertTrackedItemInput["freshnessStatus"] =
-          providedPrice !== null ? "extension_sync" : "baseline_only";
-        let snapshotSource: UpsertTrackedItemInput["snapshotSource"] =
-          providedPrice !== null ? "extension" : "manual";
-
-        if (providedPrice === null) {
-          const check = await fetchEbayItem(parsed.itemId, parsed.region, fetchImpl);
-          if (check.status === "ok") {
-            title = check.title ?? title;
-            imageUrl = check.imageUrl ?? imageUrl;
-            listedPrice = check.listedPrice;
-            shippingCost = check.shippingCost;
-            inStock = check.inStock;
-            listingType = check.listingType;
-            auctionEndsAt = check.auctionEndsAt;
-            freshness = "live_check";
-            snapshotSource = "live_check";
-          } else if (check.status === "throttled") {
-            freshness = "throttled";
-          }
-        }
-
-        const upsertRes = db.upsertItem({
-          marketplace: "ebay",
-          region: parsed.region,
-          externalId: parsed.itemId,
-          bucket,
-          url: parsed.canonicalUrl,
-          title,
-          imageUrl,
-          currency: regionCfg.currency,
-          quantity: 1,
-          listedPrice,
-          couponDiscount: 0,
-          shippingCost,
-          inStock,
-          listingType,
-          auctionEndsAt,
-          freshnessStatus: freshness,
-          snapshotSource,
+        const tracked = await scheduler.trackUrl({
+          url: String(body.url ?? ""),
+          bucket: (body.bucket ? String(body.bucket) : "manual") as ItemBucket,
+          targetPrice: body.targetPrice as string | number | null | undefined,
+          title: typeof body.title === "string" ? body.title : null,
+          imageUrl: typeof body.imageUrl === "string" ? body.imageUrl : null,
+          listedPrice: body.listedPrice as string | number | null | undefined,
+          couponText: typeof body.couponText === "string" ? body.couponText : null,
+          couponDiscount: typeof body.couponDiscount === "number" ? body.couponDiscount : undefined,
+          quantity: typeof body.quantity === "number" ? body.quantity : undefined,
+          shippingCost: body.shippingCost as string | number | undefined,
+          inStock: body.inStock !== false,
+          isPrime: Boolean(body.isPrime),
+          listingType:
+            body.listingType === "auction" ? "auction" : body.listingType === "fixed" ? "fixed" : undefined,
+          auctionEndsAt: typeof body.auctionEndsAt === "string" ? body.auctionEndsAt : null,
         });
-
-        const finalItem =
-          targetPrice !== null
-            ? (db.patchItem(upsertRes.item.id, { targetPrice }) ?? upsertRes.item)
-            : upsertRes.item;
-
-        await scheduler.evaluateAndNotifyItem(finalItem);
-        sendJson(res, upsertRes.created ? 201 : 200, { item: db.getItemById(finalItem.id) });
+        sendJson(res, tracked.created ? 201 : 200, { item: tracked.item });
         return;
       }
 
       // Single item routes
-      const itemMatch = pathname.match(/^\/api\/items\/(\d+)(?:\/(refresh))?$/);
+      const itemMatch = pathname.match(/^\/api\/items\/(\d+)(?:\/(refresh|history-chart))?$/);
       if (itemMatch) {
         const itemId = Number.parseInt(itemMatch[1], 10);
         const subAction = itemMatch[2];
+
+        if (subAction === "history-chart" && method === "GET") {
+          const item = db.getItemById(itemId);
+          if (!item) {
+            sendJson(res, 404, { error: "Item not found" });
+            return;
+          }
+          if (item.marketplace !== "amazon") {
+            sendJson(res, 400, { error: "Full-lifetime price graphs are only available for Amazon items" });
+            return;
+          }
+          const range = normalizeKeepaRange(reqUrl.searchParams.get("range"));
+          const theme = normalizeChartTheme(reqUrl.searchParams.get("theme"));
+          const chart = await fetchKeepaChartPng(item.externalId, item.region, range, theme, fetchImpl);
+          if (!chart.ok) {
+            sendJson(res, 502, { error: chart.error });
+            return;
+          }
+          res.writeHead(200, {
+            "content-type": chart.contentType,
+            "content-length": chart.body.length,
+            "cache-control": "public, max-age=1200",
+          });
+          res.end(chart.body);
+          return;
+        }
 
         if (subAction === "refresh" && method === "POST") {
           const refreshed = await scheduler.refreshSingleItem(itemId);
@@ -439,6 +372,17 @@ export function createVantageServer(options: VantageServerOptions): Server {
         }
       }
 
+      // Companion Extension Token Verification
+      if (pathname === "/api/sync/verify" && method === "GET") {
+        const token = extractBearerToken(req);
+        if (!db.verifyApiToken(token)) {
+          sendJson(res, 401, { ok: false, error: "Invalid or missing API token" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, version: VANTAGE_VERSION });
+        return;
+      }
+
       // Companion Extension Sync: Amazon
       if (pathname === "/api/sync/amazon" && method === "POST") {
         const token = extractBearerToken(req);
@@ -479,8 +423,8 @@ export function createVantageServer(options: VantageServerOptions): Server {
             url: typeof raw.url === "string" && raw.url.startsWith("http")
               ? raw.url
               : `https://${itemCfg.amazonDomain}/dp/${asin}`,
-            title: String(raw.title || `Amazon Item ${asin}`).trim(),
-            imageUrl: typeof raw.imageUrl === "string" ? raw.imageUrl : null,
+            title: sanitizeProductTitle(String(raw.title || `Amazon Item ${asin}`)) || `Amazon Item ${asin}`,
+            imageUrl: sanitizeImageUrl(typeof raw.imageUrl === "string" ? raw.imageUrl : null),
             currency: typeof raw.currency === "string" ? raw.currency : itemCfg.currency || regionCfg.currency,
             quantity: typeof raw.quantity === "number" && raw.quantity > 0 ? Math.round(raw.quantity) : 1,
             listedPrice,
@@ -577,8 +521,8 @@ export function createVantageServer(options: VantageServerOptions): Server {
             url: typeof raw.url === "string" && raw.url.startsWith("http")
               ? raw.url
               : `https://${cfg.ebayDomain}/itm/${itemId}`,
-            title: String(raw.title || `eBay Item ${itemId}`).trim(),
-            imageUrl: typeof raw.imageUrl === "string" ? raw.imageUrl : null,
+            title: sanitizeProductTitle(String(raw.title || `eBay Item ${itemId}`)) || `eBay Item ${itemId}`,
+            imageUrl: sanitizeImageUrl(typeof raw.imageUrl === "string" ? raw.imageUrl : null),
             currency: typeof raw.currency === "string" ? raw.currency : cfg.currency,
             quantity: 1,
             listedPrice,
@@ -648,24 +592,14 @@ export function createVantageServer(options: VantageServerOptions): Server {
       if (pathname === "/api/radar/rules" && method === "POST") {
         const body = await readJsonBody(req);
         const name = String(body.name ?? "").trim();
-        const keywords = Array.isArray(body.keywords)
-          ? body.keywords.map((k) => String(k).trim()).filter(Boolean)
-          : String(body.keywords ?? "")
-              .split(",")
-              .map((k) => k.trim())
-              .filter(Boolean);
+        const keywords = parseKeywordList(body.keywords);
 
         if (!name || keywords.length === 0) {
           sendJson(res, 400, { error: "Rule name and at least one keyword are required" });
           return;
         }
 
-        const excludeKeywords = Array.isArray(body.excludeKeywords)
-          ? body.excludeKeywords.map((k) => String(k).trim()).filter(Boolean)
-          : String(body.excludeKeywords ?? "")
-              .split(",")
-              .map((k) => k.trim())
-              .filter(Boolean);
+        const excludeKeywords = parseKeywordList(body.excludeKeywords);
 
         const rule = db.createRadarRule({
           name,
@@ -738,37 +672,206 @@ export function createVantageServer(options: VantageServerOptions): Server {
           sendJson(res, 400, { error: "Invalid deal status" });
           return;
         }
-        const deal = db.patchRadarDealStatus(dealId, nextStatus);
-        if (!deal) {
+        const triage = scheduler.triageRadarDeal(dealId, nextStatus);
+        if (!triage) {
           sendJson(res, 404, { error: "Radar deal not found" });
           return;
         }
-
-        let trackedItem = null;
-        if (nextStatus === "tracked") {
-          const settings = db.getSettings();
-          const amazonParsed = parseAmazonUrl(deal.url, settings.defaultRegion);
-          const ebayParsed = amazonParsed ? null : parseEbayUrl(deal.url, settings.defaultRegion);
-          if (amazonParsed || ebayParsed) {
-            const parsed = amazonParsed ?? ebayParsed!;
-            const isAmazon = Boolean(amazonParsed);
-            trackedItem = db.upsertItem({
-              marketplace: isAmazon ? "amazon" : "ebay",
-              region: parsed.region,
-              externalId: amazonParsed ? amazonParsed.asin : ebayParsed!.itemId,
-              bucket: "manual",
-              url: parsed.canonicalUrl,
-              title: deal.title,
-              imageUrl: deal.imageUrl,
-              currency: deal.currency,
-              listedPrice: deal.price,
-              freshnessStatus: "baseline_only",
-              snapshotSource: "manual",
-            }).item;
-          }
-        }
-        sendJson(res, 200, { deal, trackedItem });
+        sendJson(res, 200, triage);
         return;
+      }
+
+      // eBay Canada Hunts
+      if (pathname === "/api/hunts/ebay" && method === "GET") {
+        const hunts = db.listEbayHunts().map((h) => ({
+          ...h,
+          searchUrl: buildEbayCanadaSearchUrl(h),
+          soldCompsUrl: buildEbayCanadaSearchUrl(h, { soldComps: true }),
+        }));
+        sendJson(res, 200, { hunts, ebayApiConfigured: Boolean(db.getEbayCredentials()) });
+        return;
+      }
+
+      if (pathname === "/api/hunts/ebay" && method === "POST") {
+        const body = await readJsonBody(req);
+        const query = String(body.query ?? "").trim();
+        if (!query) {
+          sendJson(res, 400, { error: "Product query is required" });
+          return;
+        }
+        const hunt = db.createEbayHunt({
+          name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : query,
+          query,
+          includeKeywords: parseKeywordList(body.includeKeywords),
+          excludeKeywords: parseKeywordList(body.excludeKeywords),
+          canadaOnly: body.canadaOnly !== false,
+          conditionFilter: (typeof body.conditionFilter === "string"
+            ? body.conditionFilter
+            : "any") as EbayConditionFilter,
+          buyingFormat: (typeof body.buyingFormat === "string"
+            ? body.buyingFormat
+            : "all") as EbayBuyingFormat,
+          targetPrice:
+            body.targetPrice !== undefined && body.targetPrice !== null && body.targetPrice !== ""
+              ? parsePriceText(body.targetPrice as string | number)
+              : null,
+          notifyDiscord: body.notifyDiscord !== false,
+          enabled: body.enabled !== false,
+        });
+        const research = await scheduler.researchEbayHunt(hunt.id);
+        sendJson(res, 201, {
+          hunt: research?.hunt ?? hunt,
+          listings: research?.listings ?? [],
+          mode: research?.mode ?? "extension_research",
+          searchUrl: buildEbayCanadaSearchUrl(hunt),
+          soldCompsUrl: buildEbayCanadaSearchUrl(hunt, { soldComps: true }),
+        });
+        return;
+      }
+
+      if (pathname === "/api/hunts/ebay/ingest-by-query" && method === "POST") {
+        const token = extractBearerToken(req);
+        if (!db.verifyApiToken(token)) {
+          sendJson(res, 401, { error: "Invalid or missing API token. Generate one in Extension & Sync." });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const query = String(body.query ?? "").trim();
+        const rawListings = Array.isArray(body.listings) ? mapRawEbayListings(body.listings) : [];
+        if (!query && rawListings.length === 0) {
+          sendJson(res, 400, { error: "Search query or listings required" });
+          return;
+        }
+        const hunts = db.listEbayHunts();
+        const lowerQuery = query.toLowerCase();
+        let target = hunts.find((h) => h.query.toLowerCase() === lowerQuery) ??
+          hunts.find((h) => lowerQuery && lowerQuery.includes(h.query.toLowerCase()));
+        if (!target) {
+          target = db.createEbayHunt({
+            name: query || "eBay Canada Search",
+            query: query || "eBay Canada Search",
+            canadaOnly: true,
+          });
+        }
+        const result = await scheduler.ingestEbayHuntListings(target.id, rawListings, "extension");
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const huntListingMatch = pathname.match(/^\/api\/hunts\/ebay\/listings\/(\d+)$/);
+      if (huntListingMatch && method === "PATCH") {
+        const listingId = Number.parseInt(huntListingMatch[1], 10);
+        const body = await readJsonBody(req);
+        const nextStatus = String(body.status ?? "") as EbayHuntListing["status"];
+        if (nextStatus !== "active" && nextStatus !== "tracked" && nextStatus !== "dismissed") {
+          sendJson(res, 400, { error: "Invalid listing status" });
+          return;
+        }
+        const resTriage = scheduler.triageEbayHuntListing(listingId, nextStatus);
+        if (!resTriage) {
+          sendJson(res, 404, { error: "Hunt listing not found" });
+          return;
+        }
+        sendJson(res, 200, resTriage);
+        return;
+      }
+
+      const huntMatch = pathname.match(/^\/api\/hunts\/ebay\/(\d+)(?:\/(research|ingest))?$/);
+      if (huntMatch) {
+        const huntId = Number.parseInt(huntMatch[1], 10);
+        const sub = huntMatch[2];
+
+        if (sub === "research" && method === "POST") {
+          const research = await scheduler.researchEbayHunt(huntId);
+          if (!research) {
+            sendJson(res, 404, { error: "eBay Hunt not found" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, ...research });
+          return;
+        }
+
+        if (sub === "ingest" && method === "POST") {
+          const token = extractBearerToken(req);
+          if (!db.verifyApiToken(token)) {
+            sendJson(res, 401, { error: "Invalid or missing API token. Generate one in Extension & Sync." });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const rawListings = Array.isArray(body.listings) ? mapRawEbayListings(body.listings) : [];
+          const result = await scheduler.ingestEbayHuntListings(huntId, rawListings, "extension");
+          if (!result) {
+            sendJson(res, 404, { error: "eBay Hunt not found" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (!sub && method === "GET") {
+          const hunt = db.getEbayHuntById(huntId);
+          if (!hunt) {
+            sendJson(res, 404, { error: "eBay Hunt not found" });
+            return;
+          }
+          sendJson(res, 200, {
+            hunt,
+            listings: db.listEbayHuntListings(huntId, "active"),
+            searchUrl: buildEbayCanadaSearchUrl(hunt),
+            soldCompsUrl: buildEbayCanadaSearchUrl(hunt, { soldComps: true }),
+          });
+          return;
+        }
+
+        if (!sub && method === "PATCH") {
+          const body = await readJsonBody(req);
+          const updated = db.patchEbayHunt(huntId, {
+            name: typeof body.name === "string" ? body.name : undefined,
+            query: typeof body.query === "string" ? body.query : undefined,
+            includeKeywords:
+              body.includeKeywords !== undefined ? parseKeywordList(body.includeKeywords) : undefined,
+            excludeKeywords:
+              body.excludeKeywords !== undefined ? parseKeywordList(body.excludeKeywords) : undefined,
+            canadaOnly: body.canadaOnly !== undefined ? Boolean(body.canadaOnly) : undefined,
+            conditionFilter:
+              typeof body.conditionFilter === "string"
+                ? (body.conditionFilter as EbayConditionFilter)
+                : undefined,
+            buyingFormat:
+              typeof body.buyingFormat === "string"
+                ? (body.buyingFormat as EbayBuyingFormat)
+                : undefined,
+            targetPrice:
+              body.targetPrice !== undefined
+                ? body.targetPrice === null || body.targetPrice === ""
+                  ? null
+                  : parsePriceText(body.targetPrice as string | number)
+                : undefined,
+            notifyDiscord:
+              body.notifyDiscord !== undefined ? Boolean(body.notifyDiscord) : undefined,
+            enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+          });
+          if (!updated) {
+            sendJson(res, 404, { error: "eBay Hunt not found" });
+            return;
+          }
+          sendJson(res, 200, {
+            hunt: updated,
+            searchUrl: buildEbayCanadaSearchUrl(updated),
+            soldCompsUrl: buildEbayCanadaSearchUrl(updated, { soldComps: true }),
+          });
+          return;
+        }
+
+        if (!sub && method === "DELETE") {
+          const deleted = db.deleteEbayHunt(huntId);
+          if (!deleted) {
+            sendJson(res, 404, { error: "eBay Hunt not found" });
+            return;
+          }
+          sendJson(res, 200, { deleted: true });
+          return;
+        }
       }
 
       // Alerts & Discord
@@ -844,6 +947,12 @@ export function createVantageServer(options: VantageServerOptions): Server {
             body.discordWebhookUrl !== undefined
               ? (body.discordWebhookUrl as string | null)
               : undefined,
+          ebayClientId:
+            body.ebayClientId !== undefined ? (body.ebayClientId as string | null) : undefined,
+          ebayClientSecret:
+            body.ebayClientSecret !== undefined
+              ? (body.ebayClientSecret as string | null)
+              : undefined,
         });
         sendJson(res, 200, { settings: updated });
         return;
@@ -857,6 +966,68 @@ export function createVantageServer(options: VantageServerOptions): Server {
           settings: db.getSettings(),
         });
         return;
+      }
+
+      // Streamable HTTP MCP Endpoint
+      if (pathname === "/mcp") {
+        if (process.env.VANTAGE_MCP_REQUIRE_AUTH === "true") {
+          const token = extractBearerToken(req);
+          if (!db.verifyApiToken(token)) {
+            sendJson(res, 401, { error: "Invalid or missing Bearer API token" });
+            return;
+          }
+        }
+
+        if (method === "DELETE") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        if (method === "GET") {
+          sendJson(res, 405, {
+            error: "Use POST /mcp with JSON-RPC 2.0 payloads for Streamable HTTP MCP.",
+          });
+          return;
+        }
+
+        if (method === "POST") {
+          let payload: unknown;
+          try {
+            payload = await readRawJson(req);
+          } catch (error) {
+            sendJson(res, 400, {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: error instanceof Error ? error.message : String(error) },
+            });
+            return;
+          }
+
+          if (Array.isArray(payload)) {
+            const replies: unknown[] = [];
+            for (const entry of payload) {
+              const reply = await handleMcpRequest(mcpBackend, entry as JsonRpcRequest);
+              if (reply !== null) replies.push(reply);
+            }
+            if (replies.length === 0) {
+              res.writeHead(202);
+              res.end();
+              return;
+            }
+            sendJson(res, 200, replies);
+            return;
+          }
+
+          const reply = await handleMcpRequest(mcpBackend, payload as JsonRpcRequest);
+          if (reply === null) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          sendJson(res, 200, reply);
+          return;
+        }
       }
 
       // Unknown API route

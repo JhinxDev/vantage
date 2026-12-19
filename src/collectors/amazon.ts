@@ -131,6 +131,56 @@ export interface AmazonProductCheckResult {
   detail?: string;
 }
 
+export function sanitizeProductTitle(raw: string): string {
+  let text = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  text = text
+    .replace(/(?:…|\.{3})?\s*Opens in a new (?:window or )?tab\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const half = Math.floor(text.length / 2);
+  if (text.length >= 24 && text.length % 2 === 0) {
+    const left = text.slice(0, half).trim();
+    const right = text.slice(half).trim();
+    if (left && left === right) {
+      return left;
+    }
+  }
+
+  if (text.length >= 24) {
+    const probe = text.slice(0, Math.min(24, Math.floor(text.length / 2)));
+    const secondIdx = text.indexOf(probe, 12);
+    if (secondIdx >= 12) {
+      const firstHalf = text.slice(0, secondIdx).replace(/[….]+\s*$/, "").trim();
+      const secondHalf = text.slice(secondIdx).trim();
+      const chosen = secondHalf.length >= firstHalf.length ? secondHalf : firstHalf;
+      if (chosen.length >= 8) {
+        return chosen;
+      }
+    }
+  }
+
+  return text;
+}
+
+export function isPlaceholderImageUrl(url: string | null | undefined): boolean {
+  const cleaned = String(url ?? "").trim();
+  if (!cleaned) return true;
+  if (/^(?:data:|javascript:|about:)/i.test(cleaned)) return true;
+  return /loadIndicators|loading-large|loading-small|grey-pixel|transparent-pixel|nav-sprite|spinner|placeholder|\.gif(?:$|\?)/i.test(
+    cleaned,
+  );
+}
+
+export function sanitizeImageUrl(url: string | null | undefined): string | null {
+  const cleaned = decodeHtmlEntities(String(url ?? "").trim());
+  if (!cleaned || !/^https?:\/\//i.test(cleaned) || isPlaceholderImageUrl(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
 export function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&amp;/g, "&")
@@ -163,15 +213,24 @@ export function parseAmazonProductHtml(html: string): AmazonProductCheckResult {
   const titleMatch =
     html.match(/<span[^>]*id=["']productTitle["'][^>]*>([\s\S]*?)<\/span>/i) ??
     html.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-  const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, "").trim()) : null;
+  const titleRaw = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, "").trim()) : null;
+  const title = titleRaw ? sanitizeProductTitle(titleRaw) : null;
 
-  const imgMatch =
-    html.match(/id=["']landingImage["'][^>]*src=["']([^"']+)["']/i) ??
-    html.match(/data-old-hires=["']([^"']+)["']/i) ??
-    html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-  const imageUrl = imgMatch ? imgMatch[1].trim() : null;
-
-  const outOfStock = /Currently unavailable|We don't know when or if this item will be back in stock/i.test(html);
+  const imgCandidates = [
+    html.match(/data-old-hires=["']([^"']+)["']/i)?.[1],
+    html.match(/data-a-hires=["']([^"']+)["']/i)?.[1],
+    html.match(/<img[^>]*id=["'](?:landingImage|imgBlkFront)["'][^>]*src=["']([^"']+)["']/i)?.[1],
+    html.match(/id=["']landingImage["'][^>]*src=["']([^"']+)["']/i)?.[1],
+    html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1],
+  ];
+  let imageUrl: string | null = null;
+  for (const cand of imgCandidates) {
+    const cleanImg = sanitizeImageUrl(cand);
+    if (cleanImg) {
+      imageUrl = cleanImg;
+      break;
+    }
+  }
 
   const priceCandidates = [
     html.match(/class=["'][^"']*apexPriceToPay[^"']*["'][\s\S]*?<span[^>]*class=["']a-offscreen["'][^>]*>([^<]+)<\/span>/i),
@@ -190,6 +249,37 @@ export function parseAmazonProductHtml(html: string): AmazonProductCheckResult {
       listedPrice = parsePriceText(candidate[1]);
     }
     if (listedPrice !== null && listedPrice > 0) break;
+  }
+
+  const availMatch = html.match(/id=["'](?:availability|outOfStock)["'][^>]*>/i);
+  let availabilityText = "";
+  if (availMatch && availMatch.index !== undefined) {
+    const start = availMatch.index + availMatch[0].length;
+    availabilityText = html
+      .slice(start, start + 1500)
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 220);
+  }
+
+  let outOfStock = false;
+  if (availabilityText) {
+    outOfStock =
+      /currently unavailable|temporarily out of stock|we don't know when or if this item will be back in stock/i.test(
+        availabilityText,
+      );
+  } else if (listedPrice === null) {
+    const visibleHtml = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ");
+    outOfStock =
+      /we don't know when or if this item will be back in stock|currently unavailable\./i.test(
+        visibleHtml,
+      );
   }
 
   const couponMatch =

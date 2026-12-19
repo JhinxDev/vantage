@@ -71,5 +71,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "INGEST_EBAY_SEARCH") {
+    const huntId = msg.payload && msg.payload.huntId ? Number(msg.payload.huntId) : null;
+    const path = huntId ? `/api/hunts/ebay/${huntId}/ingest` : "/api/hunts/ebay/ingest-by-query";
+    postToVantage(path, msg.payload).then(sendResponse);
+    return true;
+  }
+
   return false;
 });

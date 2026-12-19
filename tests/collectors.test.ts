@@ -6,6 +6,8 @@ import {
   parseCamelHtml,
 } from "../src/collectors/amazon.js";
 import { parseEbayItemHtml, parseEbayUrl } from "../src/collectors/ebay.js";
+import { evaluateEbayHuntListings } from "../src/collectors/ebay-hunts.js";
+import { buildKeepaChartUrl } from "../src/collectors/keepa.js";
 import {
   matchRadarRules,
   parseCamelTopDropsRss,
@@ -73,25 +75,26 @@ test("parseCamelHtml and parseEbayItemHtml extract baselines and JSON-LD offers"
   assert.equal(ebay.shippingCost, 15);
 });
 
-test("Radar RSS parsers and rule matching filter keywords, excludes, and max price", () => {
-  const rfdXml = `
-    <rss><channel>
-      <item>
-        <title>[Amazon.ca] WD Black SN850X 2TB NVMe SSD - $164.99 (35% off)</title>
-        <link>https://forums.redflagdeals.com/amazon-ca-wd-black-sn850x-2tb-2711111/</link>
-        <description>Score: 42</description>
-      </item>
-      <item>
-        <title>[Newegg] Refurbished NVMe Enclosure - $29.99</title>
-        <link>https://forums.redflagdeals.com/newegg-enclosure-2711112/</link>
-        <description>Score: 5</description>
-      </item>
-    </channel></rss>
+test("Radar RSS & Atom parsers and rule matching filter keywords, excludes, and max price", () => {
+  const rfdAtomXml = `
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+      <entry>
+        <link href="https://forums.redflagdeals.com/viewtopic.php?t=2711111"/>
+        <title type="html"><![CDATA[[Amazon.ca] WD Black SN850X 2TB NVMe SSD - $164.99 (35% off)]]></title>
+        <media:thumbnail url="https://example.com/sn850x.jpg"/>
+        <content type="html"><![CDATA[Score: 42]]></content>
+      </entry>
+      <entry>
+        <link href="https://forums.redflagdeals.com/viewtopic.php?t=2711112"/>
+        <title type="html"><![CDATA[[Newegg] Refurbished NVMe Enclosure - $29.99]]></title>
+        <content type="html"><![CDATA[Score: 5]]></content>
+      </entry>
+    </feed>
   `;
   const camelXml = `
     <rss><channel>
       <item>
-        <title>Crucial T500 2TB NVMe - down 28% ($154.99) from $214.99</title>
+        <title>Crucial T500 2TB NVMe - down 28.00% ($60.00) to $154.99 from $214.99</title>
         <link>https://ca.camelcamelcamel.com/product/B0CK2TC9JN</link>
         <description>Drop 28%</description>
       </item>
@@ -99,10 +102,12 @@ test("Radar RSS parsers and rule matching filter keywords, excludes, and max pri
   `;
 
   const candidates = [
-    ...parseRedFlagDealsRss(rfdXml, "CAD"),
+    ...parseRedFlagDealsRss(rfdAtomXml, "CAD"),
     ...parseCamelTopDropsRss(camelXml, "CAD"),
   ];
   assert.equal(candidates.length, 3);
+  assert.equal(candidates[0].imageUrl, "https://example.com/sn850x.jpg");
+  assert.equal(candidates[2].price, 154.99);
 
   const rule: RadarRule = {
     id: 1,
@@ -122,4 +127,120 @@ test("Radar RSS parsers and rule matching filter keywords, excludes, and max pri
   const matched = matchRadarRules(candidates, [rule]);
   assert.equal(matched.length, 2);
   assert.ok(matched.every((m) => !m.candidate.title.toLowerCase().includes("refurbished")));
+});
+
+test("parseAmazonProductHtml and parseEbayItemHtml ignore embedded script i18n unavailability strings", () => {
+  const amazonInStockWithJsStrings = `
+    <html>
+      <span id="productTitle">Kiprim Laser Distance Measure 50M</span>
+      <div id="corePriceDisplay_desktop_feature_div"><span class="a-offscreen">$26.09</span></div>
+      <div id="availability"><span>In Stock</span></div>
+      <script>
+        var cfg = {"a11ySizeUnavailabilityText":", currently unavailable in the selected colour"};
+      </script>
+    </html>
+  `;
+  const parsedAmzInStock = parseAmazonProductHtml(amazonInStockWithJsStrings);
+  assert.equal(parsedAmzInStock.status, "ok");
+  assert.equal(parsedAmzInStock.listedPrice, 26.09);
+  assert.equal(parsedAmzInStock.inStock, true);
+
+  const amazonActuallyOos = `
+    <html>
+      <span id="productTitle">Outdated Widget</span>
+      <div id="availability"><span>Currently unavailable. We don't know when or if this item will be back in stock.</span></div>
+    </html>
+  `;
+  const parsedAmzOos = parseAmazonProductHtml(amazonActuallyOos);
+  assert.equal(parsedAmzOos.status, "ok");
+  assert.equal(parsedAmzOos.inStock, false);
+
+  const ebayInStockWithJsStrings = `
+    <html>
+      <script type="application/ld+json">
+        {"@type":"Product","name":"Monitor Arm","offers":{"price":"89.99","availability":"https://schema.org/InStock"}}
+      </script>
+      <script>window.__i18n = {"oos": "Out of stock"};</script>
+    </html>
+  `;
+  const parsedEbay = parseEbayItemHtml(ebayInStockWithJsStrings);
+  assert.equal(parsedEbay.status, "ok");
+  assert.equal(parsedEbay.inStock, true);
+});
+
+test("buildKeepaChartUrl and evaluateEbayHuntListings compute Canada median, junk filtering, and steal tiers", () => {
+  const keepaUrl = buildKeepaChartUrl("B0CB8BH6CR", "CA", "all", "dark");
+  assert.ok(keepaUrl.includes("graph.keepa.com/pricehistory.png"));
+  assert.ok(keepaUrl.includes("asin=B0CB8BH6CR"));
+  assert.ok(keepaUrl.includes("domain=ca"));
+  assert.ok(keepaUrl.includes("range=3650"));
+
+  const huntEval = evaluateEbayHuntListings(
+    {
+      query: "Razer Viper V3 Pro",
+      includeKeywords: ["wireless"],
+      excludeKeywords: ["box only", "for parts"],
+      targetPrice: 110,
+      buyingFormat: "bin",
+      conditionFilter: "any",
+    },
+    [
+      { itemId: "366866125692", title: "Razer Viper V3 Pro Wireless Gaming Mouse", listedPrice: 105, shippingCost: 0, listingType: "fixed" },
+      { itemId: "227634713606", title: "Razer Viper V3 Pro Wireless White", listedPrice: 149.99, shippingCost: 0, listingType: "fixed" },
+      { itemId: "128245415645", title: "Razer Viper V3 Pro Wireless Black", listedPrice: 159.99, shippingCost: 10, listingType: "fixed" },
+      { itemId: "999111222333", title: "Razer Viper V3 Pro Wireless BOX ONLY empty", listedPrice: 15, shippingCost: 0, listingType: "fixed" },
+      { itemId: "999111222334", title: "Razer Viper V3 Pro Wired Cable", listedPrice: 25, shippingCost: 0, listingType: "fixed" },
+    ],
+  );
+
+  assert.equal(huntEval.listingCount, 3);
+  assert.equal(huntEval.marketMedianCad, 149.99);
+  assert.equal(huntEval.lowestLandedCad, 105);
+  assert.equal(huntEval.stealCount, 1);
+  assert.equal(huntEval.listings[0].externalId, "366866125692");
+  assert.equal(huntEval.listings[0].dealTier, "steal");
+
+  // Sibling 80/100+ gate check: 20% below median with paid shipping scores 70 -> strong, NOT steal
+  const sub80Eval = evaluateEbayHuntListings(
+    {
+      query: "Mechanical Keyboard",
+      includeKeywords: [],
+      excludeKeywords: [],
+      targetPrice: null,
+      buyingFormat: "bin",
+      conditionFilter: "any",
+    },
+    [
+      { itemId: "111000111001", title: "Mechanical Keyboard A", listedPrice: 100, shippingCost: 20, listingType: "fixed" }, // 120 landed (20% below 150) => 40 + 30 = 70
+      { itemId: "111000111002", title: "Mechanical Keyboard B", listedPrice: 150, shippingCost: 0, listingType: "fixed" },
+      { itemId: "111000111003", title: "Mechanical Keyboard C", listedPrice: 180, shippingCost: 0, listingType: "fixed" },
+    ],
+  );
+  const sub80Listing = sub80Eval.listings.find((l) => l.externalId === "111000111001");
+  assert.ok(sub80Listing);
+  assert.equal(sub80Listing.dealScore, 70);
+  assert.equal(sub80Listing.dealTier, "strong");
+  assert.equal(sub80Eval.stealCount, 0);
+
+  // 25%+ below median (40 + 40 = 80) IS a steal
+  const steal80Eval = evaluateEbayHuntListings(
+    {
+      query: "Mechanical Keyboard",
+      includeKeywords: [],
+      excludeKeywords: [],
+      targetPrice: null,
+      buyingFormat: "bin",
+      conditionFilter: "any",
+    },
+    [
+      { itemId: "222000222001", title: "Mechanical Keyboard Deep Drop", listedPrice: 90, shippingCost: 20, listingType: "fixed" }, // 110 landed (26.7% below 150) => 40 + 40 = 80
+      { itemId: "222000222002", title: "Mechanical Keyboard B", listedPrice: 150, shippingCost: 0, listingType: "fixed" },
+      { itemId: "222000222003", title: "Mechanical Keyboard C", listedPrice: 180, shippingCost: 0, listingType: "fixed" },
+    ],
+  );
+  const steal80Listing = steal80Eval.listings.find((l) => l.externalId === "222000222001");
+  assert.ok(steal80Listing);
+  assert.equal(steal80Listing.dealScore, 80);
+  assert.equal(steal80Listing.dealTier, "steal");
+  assert.equal(steal80Eval.stealCount, 1);
 });

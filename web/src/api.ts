@@ -1,6 +1,10 @@
 import type {
   AlertLog,
   AppSettings,
+  EbayBuyingFormat,
+  EbayConditionFilter,
+  EbayHunt,
+  EbayHuntListing,
   ItemBucket,
   ItemStatus,
   OverviewData,
@@ -141,6 +145,8 @@ export const api = {
     quietHoursStart?: string;
     quietHoursEnd?: string;
     discordWebhookUrl?: string | null;
+    ebayClientId?: string | null;
+    ebayClientSecret?: string | null;
   }) =>
     request<{ settings: AppSettings }>("/api/settings", {
       method: "PUT",
@@ -151,4 +157,84 @@ export const api = {
     request<{ token: string; hint: string; settings: AppSettings }>("/api/settings/token", {
       method: "POST",
     }),
+
+  listEbayHunts: () =>
+    request<{
+      hunts: Array<EbayHunt & { searchUrl: string; soldCompsUrl: string }>;
+      ebayApiConfigured: boolean;
+    }>("/api/hunts/ebay"),
+
+  createEbayHunt: (payload: {
+    name?: string;
+    query: string;
+    includeKeywords?: string[];
+    excludeKeywords?: string[];
+    canadaOnly?: boolean;
+    conditionFilter?: EbayConditionFilter;
+    buyingFormat?: EbayBuyingFormat;
+    targetPrice?: number | null;
+    notifyDiscord?: boolean;
+  }) =>
+    request<{
+      hunt: EbayHunt;
+      listings: EbayHuntListing[];
+      mode: string;
+      searchUrl: string;
+      soldCompsUrl: string;
+    }>("/api/hunts/ebay", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getEbayHunt: (id: number) =>
+    request<{
+      hunt: EbayHunt;
+      listings: EbayHuntListing[];
+      searchUrl: string;
+      soldCompsUrl: string;
+    }>(`/api/hunts/ebay/${id}`),
+
+  patchEbayHunt: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      query: string;
+      includeKeywords: string[];
+      excludeKeywords: string[];
+      canadaOnly: boolean;
+      conditionFilter: EbayConditionFilter;
+      buyingFormat: EbayBuyingFormat;
+      targetPrice: number | null;
+      notifyDiscord: boolean;
+      enabled: boolean;
+    }>,
+  ) =>
+    request<{ hunt: EbayHunt; searchUrl: string; soldCompsUrl: string }>(`/api/hunts/ebay/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteEbayHunt: (id: number) =>
+    request<{ deleted: boolean }>(`/api/hunts/ebay/${id}`, { method: "DELETE" }),
+
+  researchEbayHunt: (id: number) =>
+    request<{
+      ok: boolean;
+      mode: "ebay_api" | "extension_research";
+      hunt: EbayHunt;
+      listings: EbayHuntListing[];
+      alertsSent: number;
+      searchUrl: string;
+      soldCompsUrl: string;
+      error?: string;
+    }>(`/api/hunts/ebay/${id}/research`, { method: "POST" }),
+
+  patchEbayHuntListing: (id: number, status: "tracked" | "dismissed" | "active") =>
+    request<{ listing: EbayHuntListing; trackedItem: TrackedItem | null }>(
+      `/api/hunts/ebay/listings/${id}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      },
+    ),
 };

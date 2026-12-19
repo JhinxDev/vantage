@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Bell,
+  Compass,
   LayoutDashboard,
   Menu,
   Moon,
@@ -19,6 +20,7 @@ import { api } from "./api";
 import { AddUrlModal } from "./components/AddUrlModal";
 import { AlertsView } from "./components/AlertsView";
 import { CommandModal } from "./components/CommandModal";
+import { EbayHuntsView } from "./components/EbayHuntsView";
 import { ExtensionView } from "./components/ExtensionView";
 import { ItemsView } from "./components/ItemsView";
 import { OverviewView } from "./components/OverviewView";
@@ -33,7 +35,7 @@ import type {
   TrackedItem,
 } from "./types";
 
-type NavTab = "overview" | "items" | "radar" | "alerts" | "extension";
+type NavTab = "overview" | "items" | "ebay_hunts" | "radar" | "alerts" | "extension";
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
@@ -145,6 +147,11 @@ export function App() {
           badge: overview?.counts.active || undefined,
         },
         {
+          id: "ebay_hunts",
+          label: "eBay Canada Hunts",
+          icon: Compass,
+        },
+        {
           id: "radar",
           label: "Deal Radar",
           icon: Radar,
@@ -164,6 +171,7 @@ export function App() {
   const tabTitles: Record<NavTab, string> = {
     overview: "Overview",
     items: "Cart & Watchlist",
+    ebay_hunts: "eBay Canada Hunts",
     radar: "Deal Radar",
     alerts: "Alerts & Discord",
     extension: "Extension & Sync",
@@ -188,12 +196,7 @@ export function App() {
           >
             <img src="/vantage-icon.svg" alt="Vantage" className="h-8 w-8 shrink-0 rounded-lg" />
             {!sidebarCollapsed && (
-              <div>
-                <div className="brand-wordmark text-base font-semibold leading-tight">Vantage</div>
-                <div className="text-xs tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  v{version} · {settings?.defaultRegion ?? "CA"}
-                </div>
-              </div>
+              <span className="brand-wordmark text-base font-semibold leading-tight">Vantage</span>
             )}
           </button>
 
@@ -266,13 +269,22 @@ export function App() {
       </div>
 
       {!sidebarCollapsed && (
-        <div className="v-subcard p-3 text-xs" style={{ color: "var(--text-secondary)" }}>
-          <div className="font-semibold" style={{ color: "var(--text-primary)" }}>
-            {settings?.defaultSensitivity === "strict" ? "Strict Steals Only" : "Alert Filter Active"}
+        <div className="flex flex-col gap-2.5">
+          <div className="v-subcard p-3 text-xs" style={{ color: "var(--text-secondary)" }}>
+            <div className="font-semibold" style={{ color: "var(--text-primary)" }}>
+              {settings?.defaultSensitivity === "strict" ? "Strict Steals Only" : "Alert Filter Active"}
+            </div>
+            <p className="mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>
+              Fake MSRP discounts are ignored automatically.
+            </p>
           </div>
-          <p className="mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>
-            Fake MSRP discounts are ignored automatically.
-          </p>
+          <div
+            className="flex items-center justify-between px-1.5 text-xs tabular-nums"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <span>Vantage</span>
+            <span>v{version} · {settings?.defaultRegion ?? "CA"}</span>
+          </div>
         </div>
       )}
     </div>
@@ -412,10 +424,18 @@ export function App() {
           {tab === "items" && (
             <ItemsView
               items={items}
+              theme={theme}
               selectedItemId={selectedItemId}
               onSelectItem={setSelectedItemId}
               onItemsChanged={() => void loadAll()}
               onOpenAddModal={() => setAddModalOpen(true)}
+            />
+          )}
+
+          {tab === "ebay_hunts" && (
+            <EbayHuntsView
+              onChanged={() => void loadAll()}
+              onTrackPromoted={openItemInspector}
             />
           )}
 

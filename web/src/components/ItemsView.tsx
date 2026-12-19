@@ -28,11 +28,21 @@ import { PriceHistoryChart } from "./PriceChart";
 
 interface ItemsViewProps {
   items: TrackedItem[];
+  theme: "dark" | "light";
   selectedItemId: number | null;
   onSelectItem: (id: number) => void;
   onItemsChanged: () => void;
   onOpenAddModal: () => void;
 }
+
+type HistoryChartMode = "all" | "365" | "90" | "snapshots";
+
+const HISTORY_MODES: Array<{ id: HistoryChartMode; label: string }> = [
+  { id: "all", label: "All-Time" },
+  { id: "365", label: "1 Year" },
+  { id: "90", label: "90 Days" },
+  { id: "snapshots", label: "My Snapshots" },
+];
 
 const BUCKET_FILTERS: Array<{ id: ItemBucket | "all"; label: string }> = [
   { id: "all", label: "All Active" },
@@ -44,6 +54,7 @@ const BUCKET_FILTERS: Array<{ id: ItemBucket | "all"; label: string }> = [
 
 export function ItemsView({
   items,
+  theme,
   selectedItemId,
   onSelectItem,
   onItemsChanged,
@@ -51,6 +62,8 @@ export function ItemsView({
 }: ItemsViewProps) {
   const [bucketFilter, setBucketFilter] = useState<ItemBucket | "all">("all");
   const [search, setSearch] = useState("");
+  const [chartMode, setChartMode] = useState<HistoryChartMode>("all");
+  const [chartError, setChartError] = useState(false);
   const [detail, setDetail] = useState<{
     item: TrackedItem;
     snapshots: PriceSnapshot[];
@@ -77,6 +90,10 @@ export function ItemsView({
     selectedItemId && filtered.some((i) => i.id === selectedItemId)
       ? selectedItemId
       : filtered[0]?.id ?? null;
+
+  useEffect(() => {
+    setChartError(false);
+  }, [activeId, chartMode, theme]);
 
   useEffect(() => {
     if (activeId === null) {
@@ -210,14 +227,6 @@ export function ItemsView({
               className="v-input w-full py-1.5 pl-9 pr-3 text-sm"
             />
           </div>
-          <button
-            type="button"
-            onClick={onOpenAddModal}
-            className="v-btn shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
-            style={{ background: "var(--accent-primary)" }}
-          >
-            + Add URL
-          </button>
         </div>
       </div>
 
@@ -405,13 +414,75 @@ export function ItemsView({
                   )}
                 </div>
 
-                {/* Interactive SVG Price Chart */}
-                <PriceHistoryChart
-                  snapshots={detail.snapshots}
-                  currency={detail.item.currency}
-                  median90d={detail.item.median90d ?? detail.item.camelAvg90d}
-                  atlPrice={detail.item.camelAtlPrice ?? detail.item.lowestObserved}
-                />
+                {/* Full-Lifetime Amazon Graph or Tracked Snapshot History */}
+                {detail.item.marketplace === "amazon" ? (
+                  <div className="v-subcard flex flex-col gap-3 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-semibold">Amazon Price History</div>
+                        <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                          {chartMode === "snapshots" || chartError
+                            ? "Local Vantage extension and scheduler price snapshots"
+                            : "Full listing history via Keepa · Buy Box, Amazon, and New 3P"}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {HISTORY_MODES.map((m) => {
+                          const active = chartMode === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setChartError(false);
+                                setChartMode(m.id);
+                              }}
+                              className="v-btn rounded-lg px-2.5 py-1 text-xs font-medium"
+                              style={{
+                                background: active ? "var(--accent-primary)" : "var(--bg-surface)",
+                                color: active ? "#ffffff" : "var(--text-secondary)",
+                              }}
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {chartMode !== "snapshots" && !chartError ? (
+                      <div
+                        className="overflow-hidden rounded-xl border"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          background: theme === "light" ? "#ffffff" : "#111622",
+                        }}
+                      >
+                        <img
+                          key={`${detail.item.id}-${chartMode}-${theme}`}
+                          src={`/api/items/${detail.item.id}/history-chart?range=${chartMode}&theme=${theme}`}
+                          alt={`${detail.item.title} full price history graph`}
+                          onError={() => setChartError(true)}
+                          className="block h-auto w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <PriceHistoryChart
+                        snapshots={detail.snapshots}
+                        currency={detail.item.currency}
+                        median90d={detail.item.median90d ?? detail.item.camelAvg90d}
+                        atlPrice={detail.item.camelAtlPrice ?? detail.item.lowestObserved}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <PriceHistoryChart
+                    snapshots={detail.snapshots}
+                    currency={detail.item.currency}
+                    median90d={detail.item.median90d ?? detail.item.camelAvg90d}
+                    atlPrice={detail.item.camelAtlPrice ?? detail.item.lowestObserved}
+                  />
+                )}
 
                 {/* Target Price & Alert Controls */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -451,8 +522,8 @@ export function ItemsView({
                       className="v-input w-full px-3 py-1.5"
                     >
                       <option value="default">Use Global Default</option>
-                      <option value="strict">Strict (Steals Only)</option>
-                      <option value="strong">Strong Deals</option>
+                      <option value="strict">Strict (80+ Steals Only)</option>
+                      <option value="strong">Strong Deals (65+)</option>
                       <option value="target_only">Target Price Only</option>
                       <option value="muted">Muted</option>
                     </select>

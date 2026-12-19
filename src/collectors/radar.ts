@@ -26,15 +26,29 @@ function extractTag(block: string, tag: string): string | null {
   return match ? decodeHtmlEntities(stripCdata(match[1])) : null;
 }
 
+function extractAtomLink(block: string): string | null {
+  const hrefMatch = block.match(/<link[^>]*href=["']([^"']+)["'][^>]*\/?>/i);
+  if (hrefMatch) return decodeHtmlEntities(hrefMatch[1].trim());
+  return extractTag(block, "link");
+}
+
+function extractMediaImage(block: string): string | null {
+  const mediaMatch =
+    block.match(/<media:thumbnail[^>]*url=["']([^"']+)["']/i) ??
+    block.match(/<media:content[^>]*url=["']([^"']+)["']/i) ??
+    block.match(/<link[^>]*rel=["']enclosure["'][^>]*href=["']([^"']+)["']/i);
+  return mediaMatch ? decodeHtmlEntities(mediaMatch[1].trim()) : null;
+}
+
 export function parseRedFlagDealsRss(xml: string, currency = "CAD"): RadarCandidate[] {
-  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)];
+  const entryBlocks = [...xml.matchAll(/<(?:entry|item)\b[^>]*>([\s\S]*?)<\/(?:entry|item)>/gi)];
   const results: RadarCandidate[] = [];
 
-  for (const match of items) {
+  for (const match of entryBlocks) {
     const block = match[1];
     const title = extractTag(block, "title");
-    const link = extractTag(block, "link");
-    const desc = extractTag(block, "description") ?? "";
+    const link = extractAtomLink(block);
+    const desc = extractTag(block, "content") ?? extractTag(block, "description") ?? "";
     if (!title || !link) continue;
 
     // Extract merchant like "[Amazon.ca]" or "[Best Buy]" from RFD title
@@ -52,7 +66,7 @@ export function parseRedFlagDealsRss(xml: string, currency = "CAD"): RadarCandid
     const dropMatch = title.match(/(\d{1,2})\s*%\s*off/i);
     const dropPct = dropMatch ? Number.parseFloat(dropMatch[1]) : null;
 
-    const idMatch = link.match(/-(\d{6,})\/?$/) ?? link.match(/t=(\d+)/);
+    const idMatch = link.match(/t=(\d+)/) ?? link.match(/-(\d{6,})\/?$/);
     const externalKey = idMatch ? `rfd:${idMatch[1]}` : `rfd:${link}`;
 
     results.push({
@@ -61,7 +75,7 @@ export function parseRedFlagDealsRss(xml: string, currency = "CAD"): RadarCandid
       title: title.replace(/\s+/g, " ").trim(),
       url: link.trim(),
       merchant,
-      imageUrl: null,
+      imageUrl: extractMediaImage(block),
       price,
       currency,
       communityScore,
@@ -73,7 +87,7 @@ export function parseRedFlagDealsRss(xml: string, currency = "CAD"): RadarCandid
 }
 
 export function parseCamelTopDropsRss(xml: string, currency = "CAD"): RadarCandidate[] {
-  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)];
+  const items = [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)];
   const results: RadarCandidate[] = [];
 
   for (const match of items) {
@@ -83,12 +97,14 @@ export function parseCamelTopDropsRss(xml: string, currency = "CAD"): RadarCandi
     const desc = extractTag(block, "description") ?? "";
     if (!title || !link) continue;
 
-    // Camel Top Drops titles look like: "Product Name - down 34.5% ($129.99) from $199.99"
+    // Live Camel titles look like: "Product Name - down 8.61% ($2.35) to $24.94 from $27.29"
     const dropMatch = `${title} ${desc}`.match(/(\d{1,2}(?:\.\d+)?)\s*%/);
     const dropPct = dropMatch ? roundMoney(Number.parseFloat(dropMatch[1])) : null;
 
-    const priceMatch = `${title} ${desc}`.match(/(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?)/);
-    const price = priceMatch ? parsePriceText(priceMatch[1]) : null;
+    const currentPriceMatch =
+      title.match(/\bto\s+(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?)/i) ??
+      `${title} ${desc}`.match(/(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?)/);
+    const price = currentPriceMatch ? parsePriceText(currentPriceMatch[1]) : null;
 
     const asinMatch = link.match(/\/product\/([A-Z0-9]{10})/i);
     const externalKey = asinMatch ? `camel:${asinMatch[1].toUpperCase()}` : `camel:${link}`;
