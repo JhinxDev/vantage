@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-19
+
+### Changed
+- **Vite 8 & `@vitejs/plugin-react` 6 Upgrade:** Upgraded `vite` from 6.x to `^8.4.4` and `@vitejs/plugin-react` from 4.x to `^6.3.1` together to satisfy peer dependency coupling cleanly.
+
 ## 0.3.1 - 2026-12-18
 
 ### Fixed

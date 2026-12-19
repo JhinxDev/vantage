@@ -1,6 +1,6 @@
 {
   "name": "vantage",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Self-hosted Amazon & eBay deal tracker with companion browser sync, anti-mediocre deal scoring, keyword radar, and Discord alerts.",
   "license": "MIT",
   "author": "JhinxDev",
@@ -53,11 +53,11 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
-    "@vitejs/plugin-react": "^4.4.1",
+    "@vitejs/plugin-react": "^6.3.1",
     "playwright": "^1.50.0",
     "tailwindcss": "^4.1.6",
     "tsx": "^4.19.4",
     "typescript": "^7.0.2",
-    "vite": "^6.3.5"
+    "vite": "^8.4.4"
   }
 }
