@@ -7,10 +7,15 @@ import {
   type FetchLike,
 } from "./collectors/amazon.js";
 import {
+  sendDiscordCrossMarketAlert,
   sendDiscordDealAlert,
   sendDiscordEbayHuntAlert,
   sendDiscordRadarAlert,
 } from "./collectors/discord.js";
+import {
+  buildEbayCompareSearchUrl,
+  evaluateCrossMarketMatches,
+} from "./collectors/cross-market.js";
 import { fetchEbayItem, parseEbayUrl } from "./collectors/ebay.js";
 import {
   buildEbayCanadaSearchUrl,
@@ -28,11 +33,14 @@ import type { UpsertTrackedItemInput, VantageDatabase } from "./db.js";
 import {
   computeHistoricalStats,
   evaluateAlertDecision,
+  isWithinQuietHours,
   parseCouponText,
   parsePriceText,
   scoreItemDeal,
 } from "./scoring.js";
 import type {
+  CrossMarketLink,
+  CrossMarketMatch,
   EbayHunt,
   EbayHuntListing,
   ItemBucket,
@@ -605,8 +613,11 @@ export class VantageScheduler {
       const enabledHunts = this.db.getEbayCredentials()
         ? this.db.listEbayHunts().filter((h) => h.enabled)
         : [];
+      const enabledCompareQueue = this.db.getEbayCredentials()
+        ? this.db.getCrossMarketSweepQueue(25, 0)
+        : [];
 
-      if (enabledRules.length === 0 && enabledHunts.length === 0) {
+      if (enabledRules.length === 0 && enabledHunts.length === 0 && enabledCompareQueue.length === 0) {
         return { candidatesScanned: 0, matchedDeals: 0, newDeals: 0, alertsSent: 0, deals: [] };
       }
 
@@ -701,6 +712,16 @@ export class VantageScheduler {
           await this.researchEbayHunt(hunt.id);
         } catch {
           // Non-fatal: continue other scheduled hunts
+        }
+      }
+
+      if (enabledCompareQueue.length > 0) {
+        for (const entry of enabledCompareQueue) {
+          try {
+            await this.scanCrossMarketItem(entry.amazonItemId);
+          } catch {
+            // Non-fatal: continue remaining parallel comparisons
+          }
         }
       }
     } finally {
@@ -872,5 +893,285 @@ export class VantageScheduler {
     }
 
     return { listing, trackedItem };
+  }
+
+  async ingestCrossMarketListings(
+    amazonItemId: number,
+    rawListings: RawEbaySearchListing[],
+    source: "extension" | "ebay_api" = "extension",
+  ): Promise<{
+    mode: "extension_sync" | "ebay_api";
+    amazonItem: TrackedItem;
+    link: CrossMarketLink;
+    matches: CrossMarketMatch[];
+    alertsSent: number;
+    searchUrl: string;
+    soldCompsUrl: string;
+  } | null> {
+    const amazonItem = this.db.getItemById(amazonItemId);
+    if (!amazonItem || amazonItem.marketplace !== "amazon") return null;
+
+    const existingLink = this.db.ensureCrossMarketLink(amazonItemId);
+    if (!existingLink) return null;
+
+    const settings = this.db.getSettings();
+    const evaluated = evaluateCrossMarketMatches(amazonItem, existingLink, rawListings, settings);
+    const saved = this.db.upsertCrossMarketMatches(amazonItemId, evaluated);
+    const webhookUrl = this.db.getDiscordWebhookUrl();
+    const preset = amazonItem.sensitivity ?? settings.defaultSensitivity;
+    let alertsSent = 0;
+
+    if (
+      saved.link.notifyDiscord &&
+      preset !== "muted" &&
+      !isWithinQuietHours(settings, new Date(), this.config.timezone) &&
+      saved.newSteals.length > 0
+    ) {
+      const topSteal = saved.newSteals[0];
+      const nowMs = Date.now();
+      const cooldownMs = settings.cooldownHours * 60 * 60 * 1000;
+      const lastAlertMs = saved.link.lastAlertedAt ? Date.parse(saved.link.lastAlertedAt) : Number.NaN;
+      const inCooldown = Number.isFinite(lastAlertMs) && nowMs - lastAlertMs < cooldownMs;
+      const prevPrice = saved.link.lastAlertedPrice;
+      const droppedEnough =
+        prevPrice !== null &&
+        prevPrice > 0 &&
+        (prevPrice - topSteal.allInPrice >= 5 ||
+          (prevPrice - topSteal.allInPrice) / prevPrice >= 0.05);
+
+      const triggerReason = `Parallel eBay Canada Deal (${amazonItem.bucket === "amazon_cart" ? "Amazon Cart" : "Saved for Later"})`;
+
+      if (inCooldown && !droppedEnough) {
+        this.db.recordAlertLog({
+          itemId: amazonItem.id,
+          radarDealId: null,
+          channel: "discord",
+          title: topSteal.title,
+          effectivePrice: topSteal.allInPrice,
+          currency: topSteal.currency,
+          dealScore: topSteal.dealScore,
+          triggerReason,
+          status: "suppressed",
+          detail: `Within ${settings.cooldownHours}h cooldown without additional 5% or $5 drop`,
+        });
+      } else if (!webhookUrl) {
+        this.db.recordAlertLog({
+          itemId: amazonItem.id,
+          radarDealId: null,
+          channel: "discord",
+          title: topSteal.title,
+          effectivePrice: topSteal.allInPrice,
+          currency: topSteal.currency,
+          dealScore: topSteal.dealScore,
+          triggerReason,
+          status: "suppressed",
+          detail: "No Discord webhook configured in Settings",
+        });
+      } else {
+        const res = await sendDiscordCrossMarketAlert(
+          webhookUrl,
+          amazonItem,
+          saved.link,
+          topSteal,
+          evaluated.amazonBreakdown,
+          settings.taxLabel,
+          this.fetchImpl,
+        );
+        if (res.ok) {
+          this.db.markCrossMarketLinkAlerted(saved.link.id, topSteal.allInPrice);
+          this.db.markCrossMarketMatchAlerted(topSteal.id);
+          alertsSent += 1;
+          this.db.recordAlertLog({
+            itemId: amazonItem.id,
+            radarDealId: null,
+            channel: "discord",
+            title: topSteal.title,
+            effectivePrice: topSteal.allInPrice,
+            currency: topSteal.currency,
+            dealScore: topSteal.dealScore,
+            triggerReason,
+            status: "sent",
+            detail: `Delivered (HTTP ${res.statusCode ?? 204}) · ${topSteal.reasons.slice(0, 2).join(" · ")}`,
+          });
+        } else {
+          this.db.recordAlertLog({
+            itemId: amazonItem.id,
+            radarDealId: null,
+            channel: "discord",
+            title: topSteal.title,
+            effectivePrice: topSteal.allInPrice,
+            currency: topSteal.currency,
+            dealScore: topSteal.dealScore,
+            triggerReason,
+            status: "failed",
+            detail: res.error ?? "Discord webhook failed",
+          });
+        }
+      }
+    }
+
+    this.db.recordSyncEvent({
+      source,
+      bucket: "cross_market",
+      itemsSeen: rawListings.length,
+      itemsAdded: saved.matches.length,
+      itemsUpdated: 0,
+      itemsArchived: 0,
+      alertsSent,
+      status: "ok",
+      detail: `${saved.link.query}: ${saved.link.verdict ?? "Compared"}`,
+    });
+
+    return {
+      mode: source === "ebay_api" ? "ebay_api" : "extension_sync",
+      amazonItem,
+      link: saved.link,
+      matches: saved.matches,
+      alertsSent,
+      searchUrl: buildEbayCompareSearchUrl(amazonItemId, saved.link),
+      soldCompsUrl: buildEbayCompareSearchUrl(amazonItemId, saved.link, { soldComps: true }),
+    };
+  }
+
+  async scanCrossMarketItem(amazonItemId: number): Promise<{
+    mode: "ebay_api" | "extension_research";
+    amazonItem: TrackedItem;
+    link: CrossMarketLink;
+    matches: CrossMarketMatch[];
+    alertsSent: number;
+    searchUrl: string;
+    soldCompsUrl: string;
+    error?: string;
+  } | null> {
+    const amazonItem = this.db.getItemById(amazonItemId);
+    if (!amazonItem || amazonItem.marketplace !== "amazon") return null;
+    const link = this.db.ensureCrossMarketLink(amazonItemId);
+    if (!link) return null;
+
+    const searchUrl = buildEbayCompareSearchUrl(amazonItemId, link);
+    const soldCompsUrl = buildEbayCompareSearchUrl(amazonItemId, link, { soldComps: true });
+    const creds = this.db.getEbayCredentials();
+
+    if (!creds) {
+      return {
+        mode: "extension_research",
+        amazonItem,
+        link,
+        matches: this.db.listCrossMarketMatches(link.id, "active"),
+        alertsSent: 0,
+        searchUrl,
+        soldCompsUrl,
+      };
+    }
+
+    try {
+      const rawListings = await searchEbayBrowseApi(
+        {
+          query: link.query,
+          includeKeywords: link.includeKeywords,
+          excludeKeywords: link.excludeKeywords,
+          canadaOnly: link.canadaOnly,
+          conditionFilter: link.conditionFilter,
+          buyingFormat: link.buyingFormat,
+          targetPrice: amazonItem.targetPrice,
+        },
+        creds,
+        this.fetchImpl,
+      );
+      const ingested = await this.ingestCrossMarketListings(amazonItemId, rawListings, "ebay_api");
+      if (!ingested) return null;
+      return {
+        mode: "ebay_api",
+        amazonItem: ingested.amazonItem,
+        link: ingested.link,
+        matches: ingested.matches,
+        alertsSent: ingested.alertsSent,
+        searchUrl,
+        soldCompsUrl,
+      };
+    } catch (error) {
+      return {
+        mode: "extension_research",
+        amazonItem,
+        link,
+        matches: this.db.listCrossMarketMatches(link.id, "active"),
+        alertsSent: 0,
+        searchUrl,
+        soldCompsUrl,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async scanAllCrossMarketItems(delayMs = 350): Promise<{
+    mode: "ebay_api" | "extension_research";
+    scanned: number;
+    alertsSent: number;
+    queueLength: number;
+  }> {
+    const queue = this.db.getCrossMarketSweepQueue(100, 0);
+    const creds = this.db.getEbayCredentials();
+    if (!creds) {
+      return {
+        mode: "extension_research",
+        scanned: 0,
+        alertsSent: 0,
+        queueLength: queue.length,
+      };
+    }
+
+    let scanned = 0;
+    let alertsSent = 0;
+    for (const entry of queue) {
+      if (this.stopped) break;
+      const res = await this.scanCrossMarketItem(entry.amazonItemId);
+      if (res) {
+        scanned += 1;
+        alertsSent += res.alertsSent;
+      }
+      if (delayMs > 0 && scanned < queue.length) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+
+    return {
+      mode: "ebay_api",
+      scanned,
+      alertsSent,
+      queueLength: queue.length,
+    };
+  }
+
+  triageCrossMarketMatch(
+    matchId: number,
+    nextStatus: CrossMarketMatch["status"],
+  ): { match: CrossMarketMatch; link: CrossMarketLink | null; trackedItem: TrackedItem | null } | null {
+    const res = this.db.patchCrossMarketMatchStatus(matchId, nextStatus);
+    if (!res) return null;
+
+    let trackedItem: TrackedItem | null = null;
+    if (nextStatus === "tracked") {
+      trackedItem = this.db.upsertItem({
+        marketplace: "ebay",
+        region: "CA",
+        externalId: res.match.externalId,
+        bucket: "manual",
+        url: res.match.url,
+        title: res.match.title,
+        imageUrl: res.match.imageUrl,
+        currency: res.match.currency,
+        listedPrice: res.match.listedPrice,
+        shippingCost: res.match.shippingCost,
+        listingType: res.match.listingType,
+        freshnessStatus: "extension_sync",
+        snapshotSource: "extension",
+      }).item;
+    }
+
+    return {
+      match: res.match,
+      link: res.link,
+      trackedItem,
+    };
   }
 }

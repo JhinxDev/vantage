@@ -16,6 +16,9 @@ export interface RawEbaySearchListing {
   listingType?: "fixed" | "auction";
   listedPrice: number | null;
   shippingCost?: number;
+  importCharges?: number;
+  isCrossBorder?: boolean;
+  sellerLocation?: string | null;
   currency?: string;
   isSoldComp?: boolean;
 }
@@ -390,7 +393,12 @@ export async function searchEbayBrowseApi(
       condition?: string;
       buyingOptions?: string[];
       price?: { value?: string; currency?: string };
-      shippingOptions?: Array<{ shippingCost?: { value?: string }; shippingCostType?: string }>;
+      itemLocation?: { country?: string; city?: string; stateOrProvince?: string };
+      shippingOptions?: Array<{
+        shippingCost?: { value?: string };
+        importCharges?: { value?: string };
+        shippingCostType?: string;
+      }>;
     }>;
   };
 
@@ -411,6 +419,20 @@ export async function searchEbayBrowseApi(
       const s = Number.parseFloat(firstShip.shippingCost.value);
       if (Number.isFinite(s) && s > 0) shippingCost = s;
     }
+    let importCharges = 0;
+    if (firstShip?.importCharges?.value) {
+      const imp = Number.parseFloat(firstShip.importCharges.value);
+      if (Number.isFinite(imp) && imp > 0) importCharges = imp;
+    }
+
+    const country = row.itemLocation?.country?.trim().toUpperCase() || "";
+    const locationParts = [
+      row.itemLocation?.city?.trim(),
+      row.itemLocation?.stateOrProvince?.trim(),
+      country,
+    ].filter(Boolean);
+    const sellerLocation = locationParts.length > 0 ? locationParts.join(", ") : null;
+    const isCrossBorder = Boolean(country && country !== "CA");
 
     const isAuction = Boolean(
       row.buyingOptions?.includes("AUCTION") && !row.buyingOptions?.includes("FIXED_PRICE"),
@@ -425,6 +447,9 @@ export async function searchEbayBrowseApi(
       listingType: isAuction ? "auction" : "fixed",
       listedPrice: listed,
       shippingCost,
+      importCharges,
+      isCrossBorder,
+      sellerLocation,
       currency: row.price?.currency || "CAD",
       isSoldComp: false,
     });

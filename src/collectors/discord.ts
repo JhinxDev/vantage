@@ -1,4 +1,12 @@
-import type { EbayHunt, EbayHuntListing, RadarDeal, TrackedItem } from "../types.js";
+import type {
+  AmazonAllInBreakdown,
+  CrossMarketLink,
+  CrossMarketMatch,
+  EbayHunt,
+  EbayHuntListing,
+  RadarDeal,
+  TrackedItem,
+} from "../types.js";
 import type { FetchLike } from "./amazon.js";
 
 const WEBHOOK_URL_RE = /^https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
@@ -207,6 +215,95 @@ export async function sendDiscordEbayHuntAlert(
   fetchImpl: FetchLike = fetch,
 ): Promise<DiscordSendResult> {
   return postWebhook(webhookUrl, buildEbayHuntEmbed(hunt, listing), fetchImpl);
+}
+
+export function buildCrossMarketDealEmbed(
+  amazonItem: TrackedItem,
+  link: CrossMarketLink,
+  match: CrossMarketMatch,
+  amazonBreakdown: AmazonAllInBreakdown,
+  taxLabel: string,
+) {
+  const ebayParts = [`Item ${formatMoney(match.listedPrice, match.currency)}`];
+  ebayParts.push(match.shippingCost > 0 ? `+${match.shippingCost.toFixed(2)} ship` : "Free ship");
+  if (match.importCharges > 0) ebayParts.push(`+${match.importCharges.toFixed(2)} import`);
+  if (match.estimatedTax > 0) ebayParts.push(`+${match.estimatedTax.toFixed(2)} tax`);
+
+  const amzParts = [
+    amazonBreakdown.listedPrice !== null
+      ? `Item ${formatMoney(amazonBreakdown.listedPrice, amazonItem.currency)}`
+      : "Item N/A",
+  ];
+  if (amazonBreakdown.couponDiscount > 0) {
+    amzParts.push(`-${amazonBreakdown.couponDiscount.toFixed(2)} coupon`);
+  }
+  amzParts.push(amazonBreakdown.shipping > 0 ? `+${amazonBreakdown.shipping.toFixed(2)} ship` : "Free ship");
+  if (amazonBreakdown.estimatedTax > 0) amzParts.push(`+${amazonBreakdown.estimatedTax.toFixed(2)} tax`);
+
+  const savingsParts: string[] = [];
+  if (match.savingsVsAmazonCad !== null && match.savingsVsAmazonCad > 0) {
+    savingsParts.push(
+      `CA$${match.savingsVsAmazonCad.toFixed(2)} (${(match.savingsVsAmazonPct ?? 0).toFixed(0)}%) cheaper than Amazon`,
+    );
+  }
+  if (match.savingsVsNormalCad !== null && match.savingsVsNormalCad > 0) {
+    savingsParts.push(
+      `CA$${match.savingsVsNormalCad.toFixed(2)} (${(match.savingsVsNormalPct ?? 0).toFixed(0)}%) below normal`,
+    );
+  }
+
+  return {
+    username: "Vantage Amazon vs eBay",
+    embeds: [
+      {
+        title: `eBay Steal: ${match.title.slice(0, 220)}`,
+        url: match.url,
+        description: `Matches your **${bucketLabel(amazonItem.bucket)}** item: ${amazonItem.title.slice(0, 120)}\n${match.reasons.join(" · ")}`,
+        color: 0x10b981,
+        thumbnail: match.imageUrl || amazonItem.imageUrl ? { url: (match.imageUrl || amazonItem.imageUrl)! } : undefined,
+        fields: [
+          {
+            name: "eBay All-In",
+            value: `${formatMoney(match.allInPrice, match.currency)}\n${ebayParts.join(" · ")}`,
+            inline: true,
+          },
+          {
+            name: "Amazon All-In",
+            value: `${formatMoney(amazonBreakdown.allInPrice, amazonItem.currency)}\n${amzParts.join(" · ")}`,
+            inline: true,
+          },
+          {
+            name: "Condition & Score",
+            value: `${match.conditionLabel || "Working"} · ${match.dealScore}/100 (${match.dealTier.toUpperCase()})`,
+            inline: true,
+          },
+          ...(savingsParts.length > 0
+            ? [{ name: "All-In Savings", value: savingsParts.join(" · "), inline: false }]
+            : []),
+        ],
+        footer: {
+          text: `Vantage Parallel Compare · ${taxLabel} · Search: ${link.query}`,
+        },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+export async function sendDiscordCrossMarketAlert(
+  webhookUrl: string,
+  amazonItem: TrackedItem,
+  link: CrossMarketLink,
+  match: CrossMarketMatch,
+  amazonBreakdown: AmazonAllInBreakdown,
+  taxLabel: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<DiscordSendResult> {
+  return postWebhook(
+    webhookUrl,
+    buildCrossMarketDealEmbed(amazonItem, link, match, amazonBreakdown, taxLabel),
+    fetchImpl,
+  );
 }
 
 export async function sendDiscordTestAlert(

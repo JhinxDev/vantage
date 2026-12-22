@@ -11,6 +11,7 @@ import {
   Puzzle,
   Radar,
   RefreshCw,
+  Scale,
   Search,
   ShoppingCart,
   Sun,
@@ -20,6 +21,7 @@ import { api } from "./api";
 import { AddUrlModal } from "./components/AddUrlModal";
 import { AlertsView } from "./components/AlertsView";
 import { CommandModal } from "./components/CommandModal";
+import { CompareView } from "./components/CompareView";
 import { EbayHuntsView } from "./components/EbayHuntsView";
 import { ExtensionView } from "./components/ExtensionView";
 import { ItemsView } from "./components/ItemsView";
@@ -35,10 +37,11 @@ import type {
   TrackedItem,
 } from "./types";
 
-type NavTab = "overview" | "items" | "ebay_hunts" | "radar" | "alerts" | "extension";
+type NavTab = "overview" | "items" | "compare" | "ebay_hunts" | "radar" | "alerts" | "extension";
 
 export function App() {
   const [tab, setTab] = useState<NavTab>("overview");
+  const [compareItemId, setCompareItemId] = useState<number | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">(() => {
@@ -122,6 +125,11 @@ export function App() {
     setTab("items");
   }
 
+  function openCompareInspector(amazonItemId: number) {
+    setCompareItemId(amazonItemId);
+    setTab("compare");
+  }
+
   async function handleSnoozeSteal(itemId: number) {
     await api.patchItem(itemId, { snoozeDays: 7 });
     await loadAll();
@@ -145,6 +153,12 @@ export function App() {
           label: "Cart & Watchlist",
           icon: ShoppingCart,
           badge: overview?.counts.active || undefined,
+        },
+        {
+          id: "compare",
+          label: "Amazon vs eBay",
+          icon: Scale,
+          badge: overview?.counts.crossMarketEbayDeals || undefined,
         },
         {
           id: "ebay_hunts",
@@ -171,6 +185,7 @@ export function App() {
   const tabTitles: Record<NavTab, string> = {
     overview: "Overview",
     items: "Cart & Watchlist",
+    compare: "Amazon vs eBay",
     ebay_hunts: "eBay Canada Hunts",
     radar: "Deal Radar",
     alerts: "Alerts & Discord",
@@ -414,6 +429,7 @@ export function App() {
               overview={overview}
               loading={loading}
               onInspectItem={openItemInspector}
+              onInspectCompare={openCompareInspector}
               onSnoozeItem={(id) => void handleSnoozeSteal(id)}
               onDismissSteal={(id) => void handleDismissSteal(id)}
               onOpenExtensionSetup={() => setTab("extension")}
@@ -427,8 +443,18 @@ export function App() {
               theme={theme}
               selectedItemId={selectedItemId}
               onSelectItem={setSelectedItemId}
+              onInspectCompare={openCompareInspector}
               onItemsChanged={() => void loadAll()}
               onOpenAddModal={() => setAddModalOpen(true)}
+            />
+          )}
+
+          {tab === "compare" && (
+            <CompareView
+              selectedAmazonItemId={compareItemId}
+              onSelectAmazonItem={setCompareItemId}
+              onChanged={() => void loadAll()}
+              onTrackPromoted={openItemInspector}
             />
           )}
 

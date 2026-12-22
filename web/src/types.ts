@@ -8,6 +8,23 @@ export type ItemStatus = "active" | "archived" | "purchased";
 export type EbayConditionFilter = "any" | "new" | "open_box" | "used" | "refurbished";
 export type EbayBuyingFormat = "all" | "bin" | "auction";
 export type EbayListingTier = "steal" | "strong" | "fair" | "overpriced";
+export type CanadianProvinceCode =
+  | "AB"
+  | "BC"
+  | "MB"
+  | "NB"
+  | "NL"
+  | "NS"
+  | "NT"
+  | "NU"
+  | "ON"
+  | "PE"
+  | "QC"
+  | "SK"
+  | "YT"
+  | "CUSTOM";
+export type CrossMarketWinner = "ebay" | "amazon" | "tie" | "pending";
+export type CrossMarketMatchTier = "steal" | "strong" | "cheaper" | "amazon_wins";
 
 export interface TrackedItem {
   id: number;
@@ -141,6 +158,119 @@ export interface AppSettings {
   apiTokenConfigured: boolean;
   apiTokenHint: string | null;
   ebayApiConfigured: boolean;
+  taxProvince: CanadianProvinceCode;
+  customTaxRatePct: number | null;
+  effectiveTaxRatePct: number;
+  taxLabel: string;
+  applyTaxOnEbay: boolean;
+  ebayImportFeePct: number;
+  amazonNonPrimeShipping: number;
+}
+
+export interface TaxProfile {
+  province: CanadianProvinceCode;
+  ratePct: number;
+  label: string;
+}
+
+export interface TaxFeeSummary {
+  taxProvince: CanadianProvinceCode;
+  customTaxRatePct: number | null;
+  effectiveTaxRatePct: number;
+  taxLabel: string;
+  applyTaxOnEbay: boolean;
+  ebayImportFeePct: number;
+  amazonNonPrimeShipping: number;
+}
+
+export interface AmazonAllInBreakdown {
+  listedPrice: number | null;
+  couponDiscount: number;
+  subtotal: number | null;
+  shipping: number;
+  estimatedTax: number;
+  taxRatePct: number;
+  allInPrice: number | null;
+  normalReferenceAllIn: number | null;
+}
+
+export interface CrossMarketLink {
+  id: number;
+  amazonItemId: number;
+  query: string;
+  includeKeywords: string[];
+  excludeKeywords: string[];
+  canadaOnly: boolean;
+  conditionFilter: EbayConditionFilter;
+  buyingFormat: EbayBuyingFormat;
+  enabled: boolean;
+  notifyDiscord: boolean;
+  amazonAllInCad: number | null;
+  bestEbayAllInCad: number | null;
+  ebayMedianAllInCad: number | null;
+  normalReferenceAllInCad: number | null;
+  winner: CrossMarketWinner;
+  savingsCad: number | null;
+  savingsPct: number | null;
+  bestMatchScore: number;
+  bestMatchTier: CrossMarketMatchTier | null;
+  matchCount: number;
+  verdict: string | null;
+  lastComparedAt: string | null;
+  lastAlertedAt: string | null;
+  lastAlertedPrice: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CrossMarketMatch {
+  id: number;
+  linkId: number;
+  externalId: string;
+  title: string;
+  url: string;
+  imageUrl: string | null;
+  conditionLabel: string | null;
+  listingType: "fixed" | "auction";
+  listedPrice: number;
+  shippingCost: number;
+  importCharges: number;
+  estimatedTax: number;
+  allInPrice: number;
+  currency: string;
+  isCrossBorder: boolean;
+  sellerLocation: string | null;
+  relevanceScore: number;
+  savingsVsAmazonCad: number | null;
+  savingsVsAmazonPct: number | null;
+  savingsVsNormalCad: number | null;
+  savingsVsNormalPct: number | null;
+  dealScore: number;
+  dealTier: CrossMarketMatchTier;
+  reasons: string[];
+  status: "active" | "tracked" | "dismissed";
+  alertedAt: string | null;
+  discoveredAt: string;
+  updatedAt: string;
+}
+
+export interface CrossMarketComparisonSummary {
+  amazonItem: TrackedItem;
+  link: CrossMarketLink;
+  amazonBreakdown: AmazonAllInBreakdown;
+  bestMatch: CrossMarketMatch | null;
+  searchUrl: string;
+  soldCompsUrl: string;
+}
+
+export interface CrossMarketComparisonDetail {
+  amazonItem: TrackedItem;
+  link: CrossMarketLink;
+  amazonBreakdown: AmazonAllInBreakdown;
+  taxProfile: TaxProfile;
+  matches: CrossMarketMatch[];
+  searchUrl: string;
+  soldCompsUrl: string;
 }
 
 export interface EbayHunt {
@@ -199,6 +329,9 @@ export interface OverviewData {
     steals: number;
     strong: number;
     radarNew: number;
+    crossMarketLinked?: number;
+    crossMarketEbayDeals?: number;
+    crossMarketEbaySteals?: number;
   };
   cartTotals: {
     currentEffectiveTotal: number;
@@ -207,6 +340,7 @@ export interface OverviewData {
     currency: string;
   };
   stealsRightNow: TrackedItem[];
+  crossMarketSteals?: CrossMarketComparisonSummary[];
   notableDrops: TrackedItem[];
   cartValueSeries: Array<{ date: string; total: number; itemCount: number }>;
   lastSyncAt: string | null;

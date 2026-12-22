@@ -5,6 +5,7 @@ import {
   Flame,
   Package,
   RefreshCw,
+  Scale,
   ShoppingCart,
   Tag,
   TrendingDown,
@@ -17,6 +18,7 @@ interface OverviewViewProps {
   overview: OverviewData | null;
   loading: boolean;
   onInspectItem: (itemId: number) => void;
+  onInspectCompare: (amazonItemId: number) => void;
   onSnoozeItem: (itemId: number) => void;
   onDismissSteal: (itemId: number) => void;
   onOpenExtensionSetup: () => void;
@@ -27,6 +29,7 @@ export function OverviewView({
   overview,
   loading,
   onInspectItem,
+  onInspectCompare,
   onSnoozeItem,
   onDismissSteal,
   onOpenExtensionSetup,
@@ -99,6 +102,9 @@ export function OverviewView({
           </div>
           <div className="text-xs tabular-nums" style={{ color: "var(--text-muted)" }}>
             {data.counts.strong} strong deal{data.counts.strong === 1 ? "" : "s"} watching
+            {(data.counts.crossMarketEbayDeals ?? 0) > 0
+              ? ` · ${data.counts.crossMarketEbayDeals} eBay win${data.counts.crossMarketEbayDeals === 1 ? "" : "s"}`
+              : ""}
           </div>
         </div>
 
@@ -282,6 +288,56 @@ export function OverviewView({
           </div>
         )}
       </section>
+
+      {/* eBay Beats Amazon Right Now */}
+      {data.crossMarketSteals && data.crossMarketSteals.length > 0 && (
+        <section className="v-card p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight">eBay Beats Amazon Right Now</h2>
+              <p className="mt-0.5 text-sm" style={{ color: "var(--text-secondary)" }}>
+                Parallel eBay Canada matches beating your Amazon all-in price and normal baseline.
+              </p>
+            </div>
+            <Scale className="h-5 w-5" style={{ color: "var(--emerald)" }} />
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {data.crossMarketSteals.map((entry) => (
+              <div
+                key={entry.amazonItem.id}
+                className="v-subcard flex items-center justify-between gap-3 p-3.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => onInspectCompare(entry.amazonItem.id)}
+                    className="line-clamp-1 text-left text-sm font-semibold hover:underline"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {entry.amazonItem.title}
+                  </button>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                    <span>{bucketLabel(entry.amazonItem.bucket)}</span>
+                    <span>·</span>
+                    <span style={{ color: "var(--emerald)" }}>
+                      eBay {formatCurrency(entry.link.bestEbayAllInCad, "CAD")} vs Amz{" "}
+                      {formatCurrency(entry.amazonBreakdown.allInPrice, "CAD")}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onInspectCompare(entry.amazonItem.id)}
+                  className="v-btn shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
+                  style={{ background: "var(--emerald)" }}
+                >
+                  Compare
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Balanced 2-Column Row: Cart Value Chart + Recent Notable Drops */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">

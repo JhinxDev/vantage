@@ -4,6 +4,7 @@ import {
   BellOff,
   ExternalLink,
   RefreshCw,
+  Scale,
   Search,
   ShoppingBag,
   Tag,
@@ -19,6 +20,7 @@ import {
 } from "../format";
 import type {
   AlertLog,
+  CrossMarketComparisonDetail,
   ItemBucket,
   PriceSnapshot,
   SensitivityPreset,
@@ -31,6 +33,7 @@ interface ItemsViewProps {
   theme: "dark" | "light";
   selectedItemId: number | null;
   onSelectItem: (id: number) => void;
+  onInspectCompare: (amazonItemId: number) => void;
   onItemsChanged: () => void;
   onOpenAddModal: () => void;
 }
@@ -57,6 +60,7 @@ export function ItemsView({
   theme,
   selectedItemId,
   onSelectItem,
+  onInspectCompare,
   onItemsChanged,
   onOpenAddModal,
 }: ItemsViewProps) {
@@ -69,6 +73,7 @@ export function ItemsView({
     snapshots: PriceSnapshot[];
     alerts: AlertLog[];
   } | null>(null);
+  const [compareDetail, setCompareDetail] = useState<CrossMarketComparisonDetail | null>(null);
   const [targetDraft, setTargetDraft] = useState("");
   const [savingPatch, setSavingPatch] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -98,6 +103,7 @@ export function ItemsView({
   useEffect(() => {
     if (activeId === null) {
       setDetail(null);
+      setCompareDetail(null);
       return;
     }
     let cancelled = false;
@@ -107,9 +113,24 @@ export function ItemsView({
         if (cancelled) return;
         setDetail(res);
         setTargetDraft(res.item.targetPrice !== null ? String(res.item.targetPrice) : "");
+        if (res.item.marketplace === "amazon") {
+          api
+            .getComparison(res.item.id)
+            .then((cmp) => {
+              if (!cancelled) setCompareDetail(cmp);
+            })
+            .catch(() => {
+              if (!cancelled) setCompareDetail(null);
+            });
+        } else {
+          setCompareDetail(null);
+        }
       })
       .catch(() => {
-        if (!cancelled) setDetail(null);
+        if (!cancelled) {
+          setDetail(null);
+          setCompareDetail(null);
+        }
       });
     return () => {
       cancelled = true;
@@ -482,6 +503,79 @@ export function ItemsView({
                     median90d={detail.item.median90d ?? detail.item.camelAvg90d}
                     atlPrice={detail.item.camelAtlPrice ?? detail.item.lowestObserved}
                   />
+                )}
+
+                {/* Parallel eBay Canada Comparison Card */}
+                {detail.item.marketplace === "amazon" && compareDetail && (
+                  <div className="v-subcard flex flex-wrap items-center justify-between gap-3 p-3.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <Scale
+                        className="mt-0.5 h-4 w-4 shrink-0"
+                        style={{
+                          color:
+                            compareDetail.link.winner === "ebay"
+                              ? "var(--emerald)"
+                              : "var(--accent-primary)",
+                        }}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                          <span>Parallel eBay Canada Check</span>
+                          <span
+                            className="rounded-full px-2 py-0.5 tabular-nums"
+                            style={{
+                              background:
+                                compareDetail.link.winner === "ebay"
+                                  ? "var(--emerald-soft)"
+                                  : "var(--bg-surface)",
+                              color:
+                                compareDetail.link.winner === "ebay"
+                                  ? "var(--emerald)"
+                                  : "var(--text-secondary)",
+                            }}
+                          >
+                            {compareDetail.link.winner === "ebay"
+                              ? `eBay saves ${formatCurrency(compareDetail.link.savingsCad, "CAD")}`
+                              : compareDetail.link.winner === "amazon"
+                                ? "Amazon wins all-in"
+                                : compareDetail.link.winner === "tie"
+                                  ? "Tie all-in"
+                                  : "Pending scan"}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                          Amazon all-in: {formatCurrency(compareDetail.amazonBreakdown.allInPrice, detail.item.currency)}
+                          {compareDetail.link.bestEbayAllInCad !== null
+                            ? ` · Best eBay: ${formatCurrency(compareDetail.link.bestEbayAllInCad, "CAD")}`
+                            : ` · Query: "${compareDetail.link.query}"`}
+                          {` · ${compareDetail.taxProfile.label}`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onInspectCompare(detail.item.id)}
+                        className="v-btn rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                        style={{
+                          background: "var(--bg-surface)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        Compare
+                      </button>
+                      <a
+                        href={compareDetail.searchUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="v-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
+                        style={{ background: "var(--accent-primary)" }}
+                      >
+                        eBay.ca <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
                 )}
 
                 {/* Target Price & Alert Controls */}

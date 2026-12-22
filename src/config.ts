@@ -1,5 +1,10 @@
 import { resolve } from "node:path";
-import type { MarketplaceRegionConfig, RegionCode, VantageConfig } from "./types.js";
+import type {
+  CanadianProvinceCode,
+  MarketplaceRegionConfig,
+  RegionCode,
+  VantageConfig,
+} from "./types.js";
 
 export const REGION_CONFIGS: Record<RegionCode, MarketplaceRegionConfig> = {
   CA: {
@@ -83,6 +88,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): VantageConfig 
       ? rawLog
       : "info";
 
+  const rawTaxProv = String(env.VANTAGE_TAX_PROVINCE ?? "").trim().toUpperCase();
+  const validProvinces = new Set<string>([
+    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT", "CUSTOM",
+  ]);
+  const defaultTaxProvince: CanadianProvinceCode = validProvinces.has(rawTaxProv)
+    ? (rawTaxProv as CanadianProvinceCode)
+    : defaultRegion === "CA"
+      ? "ON"
+      : "CUSTOM";
+
   return {
     host: String(env.VANTAGE_HOST || "0.0.0.0").trim(),
     port: parseIntEnv(env.VANTAGE_PORT, 4720, 1, 65535),
@@ -93,6 +108,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): VantageConfig 
     radarIntervalMinutes: parseIntEnv(env.VANTAGE_RADAR_INTERVAL_MINUTES, 45, 5, 1440),
     logLevel,
     timezone: String(env.TZ || "UTC").trim(),
+    defaultTaxProvince,
     ebayClientId: env.EBAY_CLIENT_ID?.trim() || undefined,
     ebayClientSecret: env.EBAY_CLIENT_SECRET?.trim() || undefined,
   };
