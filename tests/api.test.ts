@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
+import { packExtension } from "../scripts/pack-extension.mjs";
 import { loadConfig } from "../src/config.js";
 import { VantageDatabase } from "../src/db.js";
 import { VantageScheduler } from "../src/scheduler.js";
@@ -143,6 +144,7 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
     assert.equal(scanRes.alertsSent, 1);
 
     // 7. Extension zip download returns valid PK zip bytes
+    packExtension(resolve(import.meta.dirname, ".."));
     const zipRes = await fetch(`${baseUrl}/api/extension/download`);
     assert.equal(zipRes.status, 200);
     const zipBuf = Buffer.from(await zipRes.arrayBuffer());

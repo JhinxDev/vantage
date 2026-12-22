@@ -22,7 +22,7 @@
   </p>
 </div>
 
-**Vantage** (`v0.5.1`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, compare Amazon Cart/Saved items against eBay Canada all-in with taxes and fees, and inspect full-lifetime Amazon price history before you buy.
+**Vantage** (`v0.5.2`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, compare Amazon Cart/Saved items against eBay Canada all-in with taxes and fees, and inspect full-lifetime Amazon price history before you buy.
 
 <div align="center">
   <img src="docs/screenshots/overview.png" alt="Vantage Overview showing tracked items, active steals, and 14-day cart value history" width="960" />

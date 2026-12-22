@@ -198,7 +198,18 @@ const ACCESSORY_OR_SUBPRODUCT_PHRASES = [
   "earpad",
   "earpads",
   "ear pad",
+  "splash shield",
+  "spill guard",
+  "guard cover",
+  "drip tray",
+  "water tray",
+  "mat only",
+  "foam pump",
+  "venus",
 ];
+
+// Variant/size modifiers that indicate a DIFFERENT product model when absent from the Amazon title
+const CONFLICTING_VARIANT_WORDS = ["mini", "lite", "nano", "micro", "pocket", "compact"];
 
 const BROKEN_CONDITION_RE = /for parts|not working|parts only|broken|defective|salvage/i;
 
@@ -680,6 +691,23 @@ function evaluateIdentityGate(
     if (missingSeries) {
       return { accepted: false, relevanceScore: 30, rejectReason: "series_mismatch" };
     }
+  }
+
+  // Rule E2: Variant edition guard (reject "Mini"/"Lite" when Amazon is full-size, and require "SE" when Amazon specifies an SE edition)
+  for (const variant of CONFLICTING_VARIANT_WORDS) {
+    if (hasWordMatch(listingLower, variant) && !hasWordMatch(amazonLower, variant)) {
+      return { accepted: false, relevanceScore: 25, rejectReason: `conflicting_variant_${variant}` };
+    }
+  }
+  if (
+    hasWordMatch(amazonLower, "easypress") &&
+    hasWordMatch(amazonLower, "se") &&
+    !hasWordMatch(listingLower, "se")
+  ) {
+    return { accepted: false, relevanceScore: 30, rejectReason: "missing_edition_se" };
+  }
+  if (hasWordMatch(amazonLower, "gillettelabs") && !hasWordMatch(listingLower, "gillettelabs")) {
+    return { accepted: false, relevanceScore: 25, rejectReason: "subbrand_mismatch" };
   }
 
   // Rule F: Core product type match (relaxed when unique >=4 char SKU already matched)
