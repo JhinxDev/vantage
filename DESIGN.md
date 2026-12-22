@@ -1,6 +1,6 @@
 # Vantage Design System (`DESIGN.md`)
 
-Updated: 2026-12-16
+Updated: 2026-12-22
 
 ## 1. Visual Direction & Brand Identity
 
@@ -55,11 +55,12 @@ Updated: 2026-12-16
 ## 4. Layout & Bento Views
 
 - **Collapsible Navigation Rail (`232px` expanded, `68px` collapsed, slide-in drawer below `md`):**
-  - `MONITOR`: Overview, Cart & Watchlist, Deal Radar
+  - `MONITOR`: Overview, Cart & Watchlist, Amazon vs eBay, eBay Canada Hunts, Deal Radar
   - `AUTOMATION`: Alerts & Discord, Extension & Sync
 - **Fluid Full-Width Canvas:** Main workspace fills `w-full` cleanly without artificial narrow centered caps, expanding immediately when the sidebar collapses.
-- **Overview:** 4-card KPI strip, Hero `Steals Right Now` panel with 1-click actions, and balanced 2-column row (`Cart Value Over Time` SVG chart + `Recent Notable Drops`).
-- **Cart & Watchlist:** Master-Detail split pane (`lg:grid-cols-12`) with scannable left rail (`col-span-5`) and deep SVG Price History + Target/Sensitivity Inspector (`col-span-7`).
+- **Overview:** 4-card KPI strip, Hero `Steals Right Now` panel, `eBay Beats Amazon Right Now` strip when parallel eBay steals exist, and balanced 2-column row (`Cart Value Over Time` SVG chart + `Recent Notable Drops`).
+- **Cart & Watchlist:** Master-Detail split pane (`lg:grid-cols-12`) with scannable left rail (`col-span-5`), deep SVG Price History + Keepa charts, compact `Parallel eBay Canada Check` summary card, and Target/Sensitivity Inspector (`col-span-7`).
+- **Amazon vs eBay:** 4-card KPI strip, filter/search bar with collapsible `Tax & API` panel, and Master-Detail split pane (`lg:grid-cols-12`) comparing Amazon.ca All-In vs Best eBay Canada All-In with editable queries, condition filters, and ranked listings.
 - **Deal Radar:** 2-column split with Keyword Radar Rules on the left and scored incoming deal triage on the right.
 
 ## 5. Motion & Accessibility

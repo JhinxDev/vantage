@@ -7,7 +7,15 @@ import {
   sanitizeImageUrl,
   sanitizeProductTitle,
 } from "./collectors/amazon.js";
-import type { EvaluatedEbayHuntResult } from "./collectors/ebay-hunts.js";
+import {
+  buildEbayCompareSearchUrl,
+  DEFAULT_CROSS_MARKET_EXCLUDES,
+  deriveEbayQueryFromAmazonTitle,
+  evaluateCrossMarketMatches,
+  type EvaluatedCrossMarketResult,
+} from "./collectors/cross-market.js";
+import type { EvaluatedEbayHuntResult, RawEbaySearchListing } from "./collectors/ebay-hunts.js";
+import { computeAmazonAllIn, normalizeProvinceCode, resolveTaxProfile } from "./tax.js";
 import {
   computeEffectivePrice,
   computeHistoricalStats,
@@ -17,6 +25,12 @@ import {
 import type {
   AlertLog,
   AppSettings,
+  CanadianProvinceCode,
+  CrossMarketComparisonSummary,
+  CrossMarketLink,
+  CrossMarketMatch,
+  CrossMarketMatchTier,
+  CrossMarketWinner,
   EbayBuyingFormat,
   EbayConditionFilter,
   EbayHunt,
@@ -96,11 +110,13 @@ export class VantageDatabase {
   public readonly dbPath: string;
   private readonly defaultRegion: RegionCode;
   private readonly defaultCurrency: string;
+  private readonly defaultTaxProvince: CanadianProvinceCode;
   private readonly envEbayClientId?: string;
   private readonly envEbayClientSecret?: string;
 
   constructor(
     config: Pick<VantageConfig, "dataDir" | "defaultRegion" | "defaultCurrency"> & {
+      defaultTaxProvince?: CanadianProvinceCode;
       ebayClientId?: string;
       ebayClientSecret?: string;
     },
@@ -108,6 +124,8 @@ export class VantageDatabase {
   ) {
     this.defaultRegion = config.defaultRegion;
     this.defaultCurrency = config.defaultCurrency;
+    this.defaultTaxProvince =
+      config.defaultTaxProvince ?? (config.defaultRegion === "CA" ? "ON" : "CUSTOM");
     this.envEbayClientId = config.ebayClientId;
     this.envEbayClientSecret = config.ebayClientSecret;
     this.dbPath = overridePath ?? resolve(config.dataDir, "vantage.sqlite");
@@ -316,6 +334,70 @@ export class VantageDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_ebay_hunt_listings_hunt_status
         ON ebay_hunt_listings(hunt_id, status, deal_score DESC);
+
+      CREATE TABLE IF NOT EXISTS cross_market_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        amazon_item_id INTEGER NOT NULL UNIQUE REFERENCES tracked_items(id) ON DELETE CASCADE,
+        query TEXT NOT NULL,
+        include_keywords_json TEXT NOT NULL DEFAULT '[]',
+        exclude_keywords_json TEXT NOT NULL DEFAULT '[]',
+        canada_only INTEGER NOT NULL DEFAULT 1,
+        condition_filter TEXT NOT NULL DEFAULT 'any',
+        buying_format TEXT NOT NULL DEFAULT 'bin',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        notify_discord INTEGER NOT NULL DEFAULT 1,
+        amazon_all_in_cad REAL,
+        best_ebay_all_in_cad REAL,
+        ebay_median_all_in_cad REAL,
+        normal_reference_all_in_cad REAL,
+        winner TEXT NOT NULL DEFAULT 'pending',
+        savings_cad REAL,
+        savings_pct REAL,
+        best_match_score INTEGER NOT NULL DEFAULT 0,
+        best_match_tier TEXT,
+        match_count INTEGER NOT NULL DEFAULT 0,
+        verdict TEXT,
+        last_compared_at TEXT,
+        last_alerted_at TEXT,
+        last_alerted_price REAL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS cross_market_matches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        link_id INTEGER NOT NULL REFERENCES cross_market_links(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL,
+        image_url TEXT,
+        condition_label TEXT,
+        listing_type TEXT NOT NULL DEFAULT 'fixed',
+        listed_price REAL NOT NULL,
+        shipping_cost REAL NOT NULL DEFAULT 0,
+        import_charges REAL NOT NULL DEFAULT 0,
+        estimated_tax REAL NOT NULL DEFAULT 0,
+        all_in_price REAL NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'CAD',
+        is_cross_border INTEGER NOT NULL DEFAULT 0,
+        seller_location TEXT,
+        relevance_score INTEGER NOT NULL DEFAULT 0,
+        savings_vs_amazon_cad REAL,
+        savings_vs_amazon_pct REAL,
+        savings_vs_normal_cad REAL,
+        savings_vs_normal_pct REAL,
+        deal_score INTEGER NOT NULL DEFAULT 0,
+        deal_tier TEXT NOT NULL DEFAULT 'amazon_wins',
+        reasons_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        alerted_at TEXT,
+        discovered_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(link_id, external_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cross_market_matches_link_status
+        ON cross_market_matches(link_id, status, deal_score DESC);
     `);
 
     this.ensureSettingDefault("default_region", this.defaultRegion);
@@ -325,8 +407,14 @@ export class VantageDatabase {
     this.ensureSettingDefault("quiet_hours_enabled", "0");
     this.ensureSettingDefault("quiet_hours_start", "23:00");
     this.ensureSettingDefault("quiet_hours_end", "07:30");
+    this.ensureSettingDefault("tax_province", this.defaultTaxProvince);
+    this.ensureSettingDefault("custom_tax_rate_pct", "");
+    this.ensureSettingDefault("apply_tax_on_ebay", "1");
+    this.ensureSettingDefault("ebay_import_fee_pct", "0");
+    this.ensureSettingDefault("amazon_non_prime_shipping", "6.99");
 
     this.sanitizeExistingTrackedItems();
+    this.ensureAllAmazonCrossMarketLinks();
   }
 
   private sanitizeExistingTrackedItems(): void {
@@ -407,6 +495,23 @@ export class VantageDatabase {
     const tokenHash = this.getSettingRaw("api_token_hash");
     const tokenHint = this.getSettingRaw("api_token_hint");
 
+    const taxProvince = normalizeProvinceCode(
+      this.getSettingRaw("tax_province"),
+      this.defaultTaxProvince,
+    );
+    const rawCustomTax = this.getSettingRaw("custom_tax_rate_pct");
+    const parsedCustomTax =
+      rawCustomTax !== null && rawCustomTax.trim() !== "" ? Number.parseFloat(rawCustomTax) : null;
+    const customTaxRatePct =
+      parsedCustomTax !== null && Number.isFinite(parsedCustomTax) ? parsedCustomTax : null;
+    const taxProfile = resolveTaxProfile({ taxProvince, customTaxRatePct });
+    const applyTaxOnEbay = this.getSettingRaw("apply_tax_on_ebay") !== "0";
+    const rawImportPct = Number.parseFloat(this.getSettingRaw("ebay_import_fee_pct") || "0");
+    const ebayImportFeePct = Number.isFinite(rawImportPct) ? Math.max(0, Math.min(35, rawImportPct)) : 0;
+    const rawNonPrime = Number.parseFloat(this.getSettingRaw("amazon_non_prime_shipping") || "6.99");
+    const amazonNonPrimeShipping =
+      Number.isFinite(rawNonPrime) && rawNonPrime >= 0 ? roundMoney(rawNonPrime) : 6.99;
+
     return {
       defaultRegion: region,
       defaultCurrency: currency,
@@ -420,6 +525,13 @@ export class VantageDatabase {
       apiTokenConfigured: Boolean(tokenHash),
       apiTokenHint: tokenHint,
       ebayApiConfigured: Boolean(this.getEbayCredentials()),
+      taxProvince: taxProfile.province,
+      customTaxRatePct,
+      effectiveTaxRatePct: taxProfile.ratePct,
+      taxLabel: taxProfile.label,
+      applyTaxOnEbay,
+      ebayImportFeePct,
+      amazonNonPrimeShipping,
     };
   }
 
@@ -434,7 +546,13 @@ export class VantageDatabase {
     discordWebhookUrl?: string | null;
     ebayClientId?: string | null;
     ebayClientSecret?: string | null;
+    taxProvince?: CanadianProvinceCode;
+    customTaxRatePct?: number | null;
+    applyTaxOnEbay?: boolean;
+    ebayImportFeePct?: number;
+    amazonNonPrimeShipping?: number;
   }): AppSettings {
+    let taxChanged = false;
     if (patch.defaultRegion) this.setSettingRaw("default_region", patch.defaultRegion);
     if (patch.defaultCurrency) this.setSettingRaw("default_currency", patch.defaultCurrency.toUpperCase());
     if (patch.defaultSensitivity) this.setSettingRaw("default_sensitivity", patch.defaultSensitivity);
@@ -463,6 +581,36 @@ export class VantageDatabase {
       const cleaned = patch.ebayClientSecret ? patch.ebayClientSecret.trim() : "";
       if (!cleaned) this.deleteSettingRaw("ebay_client_secret");
       else this.setSettingRaw("ebay_client_secret", cleaned);
+    }
+    if (patch.taxProvince !== undefined) {
+      this.setSettingRaw("tax_province", normalizeProvinceCode(patch.taxProvince, "ON"));
+      taxChanged = true;
+    }
+    if (patch.customTaxRatePct !== undefined) {
+      if (patch.customTaxRatePct === null || !Number.isFinite(patch.customTaxRatePct)) {
+        this.setSettingRaw("custom_tax_rate_pct", "");
+      } else {
+        const clamped = Math.max(0, Math.min(35, Math.round(patch.customTaxRatePct * 1000) / 1000));
+        this.setSettingRaw("custom_tax_rate_pct", String(clamped));
+      }
+      taxChanged = true;
+    }
+    if (patch.applyTaxOnEbay !== undefined) {
+      this.setSettingRaw("apply_tax_on_ebay", patch.applyTaxOnEbay ? "1" : "0");
+      taxChanged = true;
+    }
+    if (patch.ebayImportFeePct !== undefined && Number.isFinite(patch.ebayImportFeePct)) {
+      const clamped = Math.max(0, Math.min(35, roundMoney(patch.ebayImportFeePct)));
+      this.setSettingRaw("ebay_import_fee_pct", String(clamped));
+      taxChanged = true;
+    }
+    if (patch.amazonNonPrimeShipping !== undefined && Number.isFinite(patch.amazonNonPrimeShipping)) {
+      const clamped = Math.max(0, Math.min(100, roundMoney(patch.amazonNonPrimeShipping)));
+      this.setSettingRaw("amazon_non_prime_shipping", String(clamped));
+      taxChanged = true;
+    }
+    if (taxChanged) {
+      this.recalculateAllCrossMarketLinks();
     }
     return this.getSettings();
   }
@@ -658,6 +806,9 @@ export class VantageDatabase {
         });
       }
       const scored = this.recalculateItemScore(itemId);
+      if (input.marketplace === "amazon" && (input.bucket === "amazon_cart" || input.bucket === "amazon_saved")) {
+        this.ensureCrossMarketLink(itemId);
+      }
       return { item: scored!, created: true };
     }
 
@@ -745,6 +896,9 @@ export class VantageDatabase {
     }
 
     const updated = this.recalculateItemScore(existing.id)!;
+    if (input.marketplace === "amazon" && this.getCrossMarketLinkByAmazonId(existing.id)) {
+      this.recalculateCrossMarketLink(existing.id);
+    }
     return { item: updated, created: false };
   }
 
@@ -858,7 +1012,16 @@ export class VantageDatabase {
         WHERE id = ?`,
       )
       .run(camelAtlPrice, camelAvg90d, nowIso(), itemId);
-    return this.recalculateItemScore(itemId);
+    const updated = this.recalculateItemScore(itemId);
+    if (updated && updated.marketplace === "amazon") {
+      if (updated.bucket === "amazon_cart" || updated.bucket === "amazon_saved") {
+        this.ensureCrossMarketLink(itemId);
+      }
+      if (this.getCrossMarketLinkByAmazonId(itemId)) {
+        this.recalculateCrossMarketLink(itemId);
+      }
+    }
+    return updated;
   }
 
   patchItem(
@@ -898,7 +1061,16 @@ export class VantageDatabase {
         itemId,
       );
 
-    return this.recalculateItemScore(itemId);
+    const updated = this.recalculateItemScore(itemId);
+    if (updated && updated.marketplace === "amazon") {
+      if (updated.bucket === "amazon_cart" || updated.bucket === "amazon_saved") {
+        this.ensureCrossMarketLink(itemId);
+      }
+      if (this.getCrossMarketLinkByAmazonId(itemId)) {
+        this.recalculateCrossMarketLink(itemId);
+      }
+    }
+    return updated;
   }
 
   markItemAlerted(itemId: number, effectivePrice: number | null): void {
@@ -1601,6 +1773,716 @@ export class VantageDatabase {
       .run(nowIso(), nowIso(), listingId);
   }
 
+  // Cross-Market Comparison (Amazon Cart/Saved vs eBay Canada)
+  private mapCrossMarketLink(row: Record<string, unknown>): CrossMarketLink {
+    return {
+      id: Number(row.id),
+      amazonItemId: Number(row.amazon_item_id),
+      query: String(row.query),
+      includeKeywords: parseJsonArray<string>(row.include_keywords_json, []),
+      excludeKeywords: parseJsonArray<string>(row.exclude_keywords_json, []),
+      canadaOnly: Number(row.canada_only ?? 1) === 1,
+      conditionFilter: (row.condition_filter as EbayConditionFilter) || "any",
+      buyingFormat: (row.buying_format as EbayBuyingFormat) || "bin",
+      enabled: Number(row.enabled ?? 1) === 1,
+      notifyDiscord: Number(row.notify_discord ?? 1) === 1,
+      amazonAllInCad: row.amazon_all_in_cad === null ? null : Number(row.amazon_all_in_cad),
+      bestEbayAllInCad: row.best_ebay_all_in_cad === null ? null : Number(row.best_ebay_all_in_cad),
+      ebayMedianAllInCad: row.ebay_median_all_in_cad === null ? null : Number(row.ebay_median_all_in_cad),
+      normalReferenceAllInCad:
+        row.normal_reference_all_in_cad === null ? null : Number(row.normal_reference_all_in_cad),
+      winner: (row.winner as CrossMarketWinner) || "pending",
+      savingsCad: row.savings_cad === null ? null : Number(row.savings_cad),
+      savingsPct: row.savings_pct === null ? null : Number(row.savings_pct),
+      bestMatchScore: Number(row.best_match_score ?? 0),
+      bestMatchTier: row.best_match_tier ? (String(row.best_match_tier) as CrossMarketMatchTier) : null,
+      matchCount: Number(row.match_count ?? 0),
+      verdict: row.verdict ? String(row.verdict) : null,
+      lastComparedAt: row.last_compared_at ? String(row.last_compared_at) : null,
+      lastAlertedAt: row.last_alerted_at ? String(row.last_alerted_at) : null,
+      lastAlertedPrice: row.last_alerted_price === null ? null : Number(row.last_alerted_price),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapCrossMarketMatch(row: Record<string, unknown>): CrossMarketMatch {
+    return {
+      id: Number(row.id),
+      linkId: Number(row.link_id),
+      externalId: String(row.external_id),
+      title: String(row.title),
+      url: String(row.url),
+      imageUrl: row.image_url ? String(row.image_url) : null,
+      conditionLabel: row.condition_label ? String(row.condition_label) : null,
+      listingType: row.listing_type === "auction" ? "auction" : "fixed",
+      listedPrice: Number(row.listed_price),
+      shippingCost: Number(row.shipping_cost ?? 0),
+      importCharges: Number(row.import_charges ?? 0),
+      estimatedTax: Number(row.estimated_tax ?? 0),
+      allInPrice: Number(row.all_in_price),
+      currency: String(row.currency || "CAD"),
+      isCrossBorder: Number(row.is_cross_border ?? 0) === 1,
+      sellerLocation: row.seller_location ? String(row.seller_location) : null,
+      relevanceScore: Number(row.relevance_score ?? 0),
+      savingsVsAmazonCad:
+        row.savings_vs_amazon_cad === null ? null : Number(row.savings_vs_amazon_cad),
+      savingsVsAmazonPct:
+        row.savings_vs_amazon_pct === null ? null : Number(row.savings_vs_amazon_pct),
+      savingsVsNormalCad:
+        row.savings_vs_normal_cad === null ? null : Number(row.savings_vs_normal_cad),
+      savingsVsNormalPct:
+        row.savings_vs_normal_pct === null ? null : Number(row.savings_vs_normal_pct),
+      dealScore: Number(row.deal_score ?? 0),
+      dealTier: (row.deal_tier as CrossMarketMatchTier) || "amazon_wins",
+      reasons: parseJsonArray<string>(row.reasons_json, []),
+      status: (row.status as CrossMarketMatch["status"]) || "active",
+      alertedAt: row.alerted_at ? String(row.alerted_at) : null,
+      discoveredAt: String(row.discovered_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  getCrossMarketLinkByAmazonId(amazonItemId: number): CrossMarketLink | null {
+    const row = this.db
+      .prepare("SELECT * FROM cross_market_links WHERE amazon_item_id = ?")
+      .get(amazonItemId) as Record<string, unknown> | undefined;
+    return row ? this.mapCrossMarketLink(row) : null;
+  }
+
+  getCrossMarketMatchById(matchId: number): CrossMarketMatch | null {
+    const row = this.db
+      .prepare("SELECT * FROM cross_market_matches WHERE id = ?")
+      .get(matchId) as Record<string, unknown> | undefined;
+    return row ? this.mapCrossMarketMatch(row) : null;
+  }
+
+  ensureCrossMarketLink(amazonItemId: number): CrossMarketLink | null {
+    const item = this.getItemById(amazonItemId);
+    if (!item || item.marketplace !== "amazon") return null;
+
+    const existing = this.getCrossMarketLinkByAmazonId(amazonItemId);
+    if (existing) return existing;
+
+    const derived = deriveEbayQueryFromAmazonTitle(item.title);
+    const settings = this.getSettings();
+    const amazonBreakdown = computeAmazonAllIn(item, settings);
+    const now = nowIso();
+
+    this.db
+      .prepare(`
+        INSERT INTO cross_market_links (
+          amazon_item_id, query, include_keywords_json, exclude_keywords_json,
+          canada_only, condition_filter, buying_format, enabled, notify_discord,
+          amazon_all_in_cad, normal_reference_all_in_cad, winner, created_at, updated_at
+        ) VALUES (?, ?, '[]', ?, 1, 'any', 'bin', 1, 1, ?, ?, 'pending', ?, ?)
+      `)
+      .run(
+        amazonItemId,
+        derived.query,
+        JSON.stringify(derived.excludeKeywords.length > 0 ? derived.excludeKeywords : DEFAULT_CROSS_MARKET_EXCLUDES),
+        amazonBreakdown.allInPrice,
+        amazonBreakdown.normalReferenceAllIn,
+        now,
+        now,
+      );
+
+    return this.getCrossMarketLinkByAmazonId(amazonItemId);
+  }
+
+  ensureAllAmazonCrossMarketLinks(): number {
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM tracked_items WHERE marketplace = 'amazon' AND bucket IN ('amazon_cart', 'amazon_saved') AND status = 'active'",
+      )
+      .all() as Array<{ id: number }>;
+    let created = 0;
+    for (const row of rows) {
+      const had = this.getCrossMarketLinkByAmazonId(row.id);
+      if (!had && this.ensureCrossMarketLink(row.id)) {
+        created += 1;
+      }
+    }
+    return created;
+  }
+
+  listCrossMarketMatches(
+    linkId: number,
+    status: CrossMarketMatch["status"] | "all" = "active",
+  ): CrossMarketMatch[] {
+    const where = status === "all" ? "WHERE link_id = ?" : "WHERE link_id = ? AND status = ?";
+    const params: Array<string | number> = status === "all" ? [linkId] : [linkId, status];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM cross_market_matches ${where}
+         ORDER BY CASE deal_tier WHEN 'steal' THEN 0 WHEN 'strong' THEN 1 WHEN 'cheaper' THEN 2 ELSE 3 END,
+         all_in_price ASC, relevance_score DESC`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCrossMarketMatch(r));
+  }
+
+  listCrossMarketComparisons(filters: {
+    bucket?: "all" | "amazon_cart" | "amazon_saved";
+    winner?: "all" | CrossMarketWinner;
+    dealsOnly?: boolean;
+    search?: string;
+  } = {}): CrossMarketComparisonSummary[] {
+    const settings = this.getSettings();
+    const bucketClause =
+      filters.bucket && filters.bucket !== "all"
+        ? "AND ti.bucket = ?"
+        : "AND ti.bucket IN ('amazon_cart', 'amazon_saved')";
+    const params: Array<string | number> =
+      filters.bucket && filters.bucket !== "all" ? [filters.bucket] : [];
+
+    const rows = this.db
+      .prepare(
+        `SELECT ti.id FROM tracked_items ti
+         WHERE ti.marketplace = 'amazon' AND ti.status = 'active' ${bucketClause}
+         ORDER BY ti.updated_at DESC`,
+      )
+      .all(...params) as Array<{ id: number }>;
+
+    const searchLower = (filters.search || "").trim().toLowerCase();
+    const summaries: CrossMarketComparisonSummary[] = [];
+
+    for (const row of rows) {
+      const item = this.getItemById(row.id);
+      if (!item) continue;
+      const link = this.ensureCrossMarketLink(item.id);
+      if (!link) continue;
+
+      if (filters.winner && filters.winner !== "all" && link.winner !== filters.winner) continue;
+      if (
+        filters.dealsOnly &&
+        !(
+          link.winner === "ebay" &&
+          (link.bestMatchTier === "steal" || link.bestMatchTier === "strong")
+        )
+      ) {
+        continue;
+      }
+      if (
+        searchLower &&
+        !item.title.toLowerCase().includes(searchLower) &&
+        !link.query.toLowerCase().includes(searchLower) &&
+        !item.externalId.toLowerCase().includes(searchLower)
+      ) {
+        continue;
+      }
+
+      const activeMatches = this.listCrossMarketMatches(link.id, "active");
+      const amazonBreakdown = computeAmazonAllIn(item, settings);
+
+      summaries.push({
+        amazonItem: item,
+        link: {
+          ...link,
+          amazonAllInCad: amazonBreakdown.allInPrice,
+          normalReferenceAllInCad: link.normalReferenceAllInCad ?? amazonBreakdown.normalReferenceAllIn,
+        },
+        amazonBreakdown,
+        bestMatch: activeMatches[0] ?? null,
+        searchUrl: buildEbayCompareSearchUrl(item.id, link),
+        soldCompsUrl: buildEbayCompareSearchUrl(item.id, link, { soldComps: true }),
+      });
+    }
+
+    const tierRank = (s: CrossMarketComparisonSummary): number => {
+      if (s.link.winner === "ebay" && s.link.bestMatchTier === "steal") return 0;
+      if (s.link.winner === "ebay" && s.link.bestMatchTier === "strong") return 1;
+      if (s.link.winner === "ebay") return 2;
+      if (s.link.winner === "amazon") return 3;
+      if (s.link.winner === "tie") return 4;
+      return 5;
+    };
+
+    summaries.sort((a, b) => {
+      const ra = tierRank(a);
+      const rb = tierRank(b);
+      if (ra !== rb) return ra - rb;
+      const sa = a.link.savingsCad ?? 0;
+      const sb = b.link.savingsCad ?? 0;
+      if (sa !== sb) return sb - sa;
+      return b.amazonItem.updatedAt.localeCompare(a.amazonItem.updatedAt);
+    });
+
+    return summaries;
+  }
+
+  getCrossMarketComparison(amazonItemId: number): {
+    amazonItem: TrackedItem;
+    link: CrossMarketLink;
+    amazonBreakdown: ReturnType<typeof computeAmazonAllIn>;
+    taxProfile: ReturnType<typeof resolveTaxProfile>;
+    matches: CrossMarketMatch[];
+    searchUrl: string;
+    soldCompsUrl: string;
+  } | null {
+    const item = this.getItemById(amazonItemId);
+    if (!item || item.marketplace !== "amazon") return null;
+    const link = this.ensureCrossMarketLink(item.id);
+    if (!link) return null;
+    const settings = this.getSettings();
+    const amazonBreakdown = computeAmazonAllIn(item, settings);
+    const taxProfile = resolveTaxProfile(settings);
+    const matches = this.listCrossMarketMatches(link.id, "active");
+
+    return {
+      amazonItem: item,
+      link: {
+        ...link,
+        amazonAllInCad: amazonBreakdown.allInPrice,
+        normalReferenceAllInCad: link.normalReferenceAllInCad ?? amazonBreakdown.normalReferenceAllIn,
+      },
+      amazonBreakdown,
+      taxProfile,
+      matches,
+      searchUrl: buildEbayCompareSearchUrl(item.id, link),
+      soldCompsUrl: buildEbayCompareSearchUrl(item.id, link, { soldComps: true }),
+    };
+  }
+
+  patchCrossMarketLink(
+    amazonItemId: number,
+    patch: Partial<{
+      query: string;
+      includeKeywords: string[];
+      excludeKeywords: string[];
+      canadaOnly: boolean;
+      conditionFilter: EbayConditionFilter;
+      buyingFormat: EbayBuyingFormat;
+      enabled: boolean;
+      notifyDiscord: boolean;
+      resetQuery: boolean;
+    }>,
+  ): CrossMarketLink | null {
+    const item = this.getItemById(amazonItemId);
+    if (!item || item.marketplace !== "amazon") return null;
+    const existing = this.ensureCrossMarketLink(amazonItemId);
+    if (!existing) return null;
+
+    const derived = patch.resetQuery ? deriveEbayQueryFromAmazonTitle(item.title) : null;
+    const nextQuery = patch.resetQuery
+      ? derived!.query
+      : patch.query !== undefined
+        ? patch.query.trim() || existing.query
+        : existing.query;
+    const nextExcludes = patch.resetQuery
+      ? derived!.excludeKeywords
+      : patch.excludeKeywords !== undefined
+        ? patch.excludeKeywords
+        : existing.excludeKeywords;
+
+    this.db
+      .prepare(`
+        UPDATE cross_market_links SET
+          query = ?,
+          include_keywords_json = ?,
+          exclude_keywords_json = ?,
+          canada_only = ?,
+          condition_filter = ?,
+          buying_format = ?,
+          enabled = ?,
+          notify_discord = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        nextQuery,
+        JSON.stringify(patch.includeKeywords ?? existing.includeKeywords),
+        JSON.stringify(nextExcludes),
+        patch.canadaOnly !== undefined ? (patch.canadaOnly ? 1 : 0) : existing.canadaOnly ? 1 : 0,
+        patch.conditionFilter ?? existing.conditionFilter,
+        patch.buyingFormat ?? existing.buyingFormat,
+        patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled ? 1 : 0,
+        patch.notifyDiscord !== undefined ? (patch.notifyDiscord ? 1 : 0) : existing.notifyDiscord ? 1 : 0,
+        nowIso(),
+        existing.id,
+      );
+
+    return this.recalculateCrossMarketLink(amazonItemId);
+  }
+
+  upsertCrossMarketMatches(
+    amazonItemId: number,
+    evaluated: EvaluatedCrossMarketResult,
+  ): { link: CrossMarketLink; matches: CrossMarketMatch[]; newSteals: CrossMarketMatch[] } {
+    const link = this.ensureCrossMarketLink(amazonItemId)!;
+    const now = nowIso();
+    const newSteals: CrossMarketMatch[] = [];
+
+    for (const m of evaluated.matches) {
+      const existing = this.db
+        .prepare("SELECT * FROM cross_market_matches WHERE link_id = ? AND external_id = ?")
+        .get(link.id, m.externalId) as Record<string, unknown> | undefined;
+
+      if (existing) {
+        this.db
+          .prepare(`
+            UPDATE cross_market_matches SET
+              title = ?,
+              url = ?,
+              image_url = COALESCE(?, image_url),
+              condition_label = COALESCE(?, condition_label),
+              listing_type = ?,
+              listed_price = ?,
+              shipping_cost = ?,
+              import_charges = ?,
+              estimated_tax = ?,
+              all_in_price = ?,
+              currency = ?,
+              is_cross_border = ?,
+              seller_location = COALESCE(?, seller_location),
+              relevance_score = ?,
+              savings_vs_amazon_cad = ?,
+              savings_vs_amazon_pct = ?,
+              savings_vs_normal_cad = ?,
+              savings_vs_normal_pct = ?,
+              deal_score = ?,
+              deal_tier = ?,
+              reasons_json = ?,
+              updated_at = ?
+            WHERE id = ?
+          `)
+          .run(
+            m.title,
+            m.url,
+            m.imageUrl,
+            m.conditionLabel,
+            m.listingType,
+            m.listedPrice,
+            m.shippingCost,
+            m.importCharges,
+            m.estimatedTax,
+            m.allInPrice,
+            m.currency,
+            m.isCrossBorder ? 1 : 0,
+            m.sellerLocation,
+            m.relevanceScore,
+            m.savingsVsAmazonCad,
+            m.savingsVsAmazonPct,
+            m.savingsVsNormalCad,
+            m.savingsVsNormalPct,
+            m.dealScore,
+            m.dealTier,
+            JSON.stringify(m.reasons),
+            now,
+            Number(existing.id),
+          );
+        const mapped = this.getCrossMarketMatchById(Number(existing.id))!;
+        if (mapped.status === "active" && mapped.dealTier === "steal" && !mapped.alertedAt) {
+          newSteals.push(mapped);
+        }
+      } else {
+        const res = this.db
+          .prepare(`
+            INSERT INTO cross_market_matches (
+              link_id, external_id, title, url, image_url, condition_label, listing_type,
+              listed_price, shipping_cost, import_charges, estimated_tax, all_in_price,
+              currency, is_cross_border, seller_location, relevance_score,
+              savings_vs_amazon_cad, savings_vs_amazon_pct, savings_vs_normal_cad, savings_vs_normal_pct,
+              deal_score, deal_tier, reasons_json, status, discovered_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+          `)
+          .run(
+            link.id,
+            m.externalId,
+            m.title,
+            m.url,
+            m.imageUrl,
+            m.conditionLabel,
+            m.listingType,
+            m.listedPrice,
+            m.shippingCost,
+            m.importCharges,
+            m.estimatedTax,
+            m.allInPrice,
+            m.currency,
+            m.isCrossBorder ? 1 : 0,
+            m.sellerLocation,
+            m.relevanceScore,
+            m.savingsVsAmazonCad,
+            m.savingsVsAmazonPct,
+            m.savingsVsNormalCad,
+            m.savingsVsNormalPct,
+            m.dealScore,
+            m.dealTier,
+            JSON.stringify(m.reasons),
+            now,
+            now,
+          );
+        const mapped = this.getCrossMarketMatchById(Number(res.lastInsertRowid))!;
+        if (mapped.dealTier === "steal") {
+          newSteals.push(mapped);
+        }
+      }
+    }
+
+    // Recompute summary strictly from currently active (non-dismissed) matches
+    const summaryLink = this.recalculateCrossMarketLink(amazonItemId, now)!;
+    return {
+      link: summaryLink,
+      matches: this.listCrossMarketMatches(link.id, "active"),
+      newSteals,
+    };
+  }
+
+  recalculateCrossMarketLink(
+    amazonItemId: number,
+    comparedAtOverride?: string,
+  ): CrossMarketLink | null {
+    const item = this.getItemById(amazonItemId);
+    const link = this.getCrossMarketLinkByAmazonId(amazonItemId);
+    if (!item || !link) return null;
+
+    const settings = this.getSettings();
+    const activeRows = this.listCrossMarketMatches(link.id, "active");
+    const lastComparedAt = comparedAtOverride ?? link.lastComparedAt;
+    const now = nowIso();
+
+    if (activeRows.length === 0) {
+      const amazonBreakdown = computeAmazonAllIn(item, settings);
+      const verdict = lastComparedAt
+        ? `No matching eBay Canada listings found for "${link.query}".`
+        : null;
+      this.db
+        .prepare(`
+          UPDATE cross_market_links SET
+            amazon_all_in_cad = ?,
+            best_ebay_all_in_cad = NULL,
+            ebay_median_all_in_cad = NULL,
+            normal_reference_all_in_cad = ?,
+            winner = 'pending',
+            savings_cad = NULL,
+            savings_pct = NULL,
+            best_match_score = 0,
+            best_match_tier = NULL,
+            match_count = 0,
+            verdict = ?,
+            last_compared_at = ?,
+            updated_at = ?
+          WHERE id = ?
+        `)
+        .run(
+          amazonBreakdown.allInPrice,
+          amazonBreakdown.normalReferenceAllIn,
+          verdict,
+          lastComparedAt,
+          now,
+          link.id,
+        );
+      return this.getCrossMarketLinkByAmazonId(amazonItemId);
+    }
+
+    const rawListings: RawEbaySearchListing[] = activeRows.map((m) => ({
+      itemId: m.externalId,
+      title: m.title,
+      url: m.url,
+      imageUrl: m.imageUrl,
+      conditionLabel: m.conditionLabel,
+      listingType: m.listingType,
+      listedPrice: m.listedPrice,
+      shippingCost: m.shippingCost,
+      importCharges: m.importCharges,
+      isCrossBorder: m.isCrossBorder,
+      sellerLocation: m.sellerLocation,
+      currency: m.currency,
+      isSoldComp: false,
+    }));
+
+    const evaluated = evaluateCrossMarketMatches(item, link, rawListings, settings);
+
+    for (const em of evaluated.matches) {
+      this.db
+        .prepare(`
+          UPDATE cross_market_matches SET
+            import_charges = ?,
+            estimated_tax = ?,
+            all_in_price = ?,
+            relevance_score = ?,
+            savings_vs_amazon_cad = ?,
+            savings_vs_amazon_pct = ?,
+            savings_vs_normal_cad = ?,
+            savings_vs_normal_pct = ?,
+            deal_score = ?,
+            deal_tier = ?,
+            reasons_json = ?,
+            updated_at = ?
+          WHERE link_id = ? AND external_id = ?
+        `)
+        .run(
+          em.importCharges,
+          em.estimatedTax,
+          em.allInPrice,
+          em.relevanceScore,
+          em.savingsVsAmazonCad,
+          em.savingsVsAmazonPct,
+          em.savingsVsNormalCad,
+          em.savingsVsNormalPct,
+          em.dealScore,
+          em.dealTier,
+          JSON.stringify(em.reasons),
+          now,
+          link.id,
+          em.externalId,
+        );
+    }
+
+    this.db
+      .prepare(`
+        UPDATE cross_market_links SET
+          amazon_all_in_cad = ?,
+          best_ebay_all_in_cad = ?,
+          ebay_median_all_in_cad = ?,
+          normal_reference_all_in_cad = ?,
+          winner = ?,
+          savings_cad = ?,
+          savings_pct = ?,
+          best_match_score = ?,
+          best_match_tier = ?,
+          match_count = ?,
+          verdict = ?,
+          last_compared_at = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        evaluated.amazonAllInCad,
+        evaluated.bestEbayAllInCad,
+        evaluated.ebayMedianAllInCad,
+        evaluated.normalReferenceAllInCad,
+        evaluated.winner,
+        evaluated.savingsCad,
+        evaluated.savingsPct,
+        evaluated.bestMatchScore,
+        evaluated.bestMatchTier,
+        evaluated.matchCount,
+        evaluated.verdict,
+        lastComparedAt ?? now,
+        now,
+        link.id,
+      );
+
+    return this.getCrossMarketLinkByAmazonId(amazonItemId);
+  }
+
+  recalculateAllCrossMarketLinks(): number {
+    const rows = this.db
+      .prepare("SELECT amazon_item_id FROM cross_market_links")
+      .all() as Array<{ amazon_item_id: number }>;
+    let count = 0;
+    for (const row of rows) {
+      if (this.recalculateCrossMarketLink(row.amazon_item_id)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  patchCrossMarketMatchStatus(
+    matchId: number,
+    status: CrossMarketMatch["status"],
+  ): { match: CrossMarketMatch; link: CrossMarketLink | null } | null {
+    const existing = this.getCrossMarketMatchById(matchId);
+    if (!existing) return null;
+
+    this.db
+      .prepare("UPDATE cross_market_matches SET status = ?, updated_at = ? WHERE id = ?")
+      .run(status, nowIso(), matchId);
+
+    const linkRow = this.db
+      .prepare("SELECT amazon_item_id FROM cross_market_links WHERE id = ?")
+      .get(existing.linkId) as { amazon_item_id: number } | undefined;
+
+    const updatedLink = linkRow ? this.recalculateCrossMarketLink(linkRow.amazon_item_id) : null;
+    return {
+      match: this.getCrossMarketMatchById(matchId)!,
+      link: updatedLink,
+    };
+  }
+
+  markCrossMarketLinkAlerted(linkId: number, bestPrice: number | null): void {
+    const now = nowIso();
+    this.db
+      .prepare(
+        "UPDATE cross_market_links SET last_alerted_at = ?, last_alerted_price = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(now, bestPrice, now, linkId);
+  }
+
+  markCrossMarketMatchAlerted(matchId: number): void {
+    this.db
+      .prepare("UPDATE cross_market_matches SET alerted_at = ?, updated_at = ? WHERE id = ?")
+      .run(nowIso(), nowIso(), matchId);
+  }
+
+  getCrossMarketSweepQueue(
+    limit = 50,
+    staleMinutes = 0,
+  ): Array<{
+    amazonItemId: number;
+    title: string;
+    bucket: ItemBucket;
+    query: string;
+    searchUrl: string;
+    soldCompsUrl: string;
+    lastComparedAt: string | null;
+  }> {
+    this.ensureAllAmazonCrossMarketLinks();
+    const rows = this.db
+      .prepare(
+        `SELECT ti.id as amazon_item_id, ti.title, ti.bucket,
+                cml.query, cml.canada_only, cml.condition_filter, cml.buying_format, cml.last_compared_at
+         FROM cross_market_links cml
+         JOIN tracked_items ti ON ti.id = cml.amazon_item_id
+         WHERE ti.marketplace = 'amazon'
+           AND ti.bucket IN ('amazon_cart', 'amazon_saved')
+           AND ti.status = 'active'
+           AND cml.enabled = 1
+         ORDER BY cml.last_compared_at IS NOT NULL ASC, cml.last_compared_at ASC, ti.updated_at DESC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const cutoffMs = staleMinutes > 0 ? Date.now() - staleMinutes * 60_000 : null;
+    const out: Array<{
+      amazonItemId: number;
+      title: string;
+      bucket: ItemBucket;
+      query: string;
+      searchUrl: string;
+      soldCompsUrl: string;
+      lastComparedAt: string | null;
+    }> = [];
+
+    for (const row of rows) {
+      const lastComparedAt = row.last_compared_at ? String(row.last_compared_at) : null;
+      if (cutoffMs !== null && lastComparedAt && Date.parse(lastComparedAt) > cutoffMs) {
+        continue;
+      }
+      const amazonItemId = Number(row.amazon_item_id);
+      const linkShape = {
+        query: String(row.query),
+        canadaOnly: Number(row.canada_only ?? 1) === 1,
+        conditionFilter: (row.condition_filter as EbayConditionFilter) || "any",
+        buyingFormat: (row.buying_format as EbayBuyingFormat) || "bin",
+      };
+      out.push({
+        amazonItemId,
+        title: String(row.title),
+        bucket: row.bucket as ItemBucket,
+        query: linkShape.query,
+        searchUrl: buildEbayCompareSearchUrl(amazonItemId, linkShape),
+        soldCompsUrl: buildEbayCompareSearchUrl(amazonItemId, linkShape, { soldComps: true }),
+        lastComparedAt,
+      });
+      if (out.length >= limit) break;
+    }
+
+    return out;
+  }
+
   getOverview(): {
     counts: {
       active: number;
@@ -1611,6 +2493,9 @@ export class VantageDatabase {
       steals: number;
       strong: number;
       radarNew: number;
+      crossMarketLinked: number;
+      crossMarketEbayDeals: number;
+      crossMarketEbaySteals: number;
     };
     cartTotals: {
       currentEffectiveTotal: number;
@@ -1619,6 +2504,7 @@ export class VantageDatabase {
       currency: string;
     };
     stealsRightNow: TrackedItem[];
+    crossMarketSteals: CrossMarketComparisonSummary[];
     notableDrops: TrackedItem[];
     cartValueSeries: Array<{ date: string; total: number; itemCount: number }>;
     lastSyncAt: string | null;
@@ -1703,6 +2589,15 @@ export class VantageDatabase {
       .get() as { cnt: number };
 
     const settings = this.getSettings();
+    const comparisons = this.listCrossMarketComparisons({});
+    const crossMarketEbayDeals = comparisons.filter(
+      (c) =>
+        c.link.winner === "ebay" &&
+        (c.link.bestMatchTier === "steal" || c.link.bestMatchTier === "strong"),
+    );
+    const crossMarketSteals = comparisons.filter(
+      (c) => c.link.winner === "ebay" && c.link.bestMatchTier === "steal",
+    );
 
     return {
       counts: {
@@ -1714,6 +2609,9 @@ export class VantageDatabase {
         steals: stealsRightNow.length,
         strong: activeItems.filter((i) => i.dealTier === "strong").length,
         radarNew: Number(radarNewRow.cnt ?? 0),
+        crossMarketLinked: comparisons.length,
+        crossMarketEbayDeals: crossMarketEbayDeals.length,
+        crossMarketEbaySteals: crossMarketSteals.length,
       },
       cartTotals: {
         currentEffectiveTotal: roundMoney(currentEffectiveTotal),
@@ -1722,6 +2620,7 @@ export class VantageDatabase {
         currency: settings.defaultCurrency,
       },
       stealsRightNow,
+      crossMarketSteals: crossMarketSteals.slice(0, 6),
       notableDrops,
       cartValueSeries,
       lastSyncAt: lastSyncRow ? lastSyncRow.created_at : null,

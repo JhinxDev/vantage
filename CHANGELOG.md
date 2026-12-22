@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-22
+
+### Added
+- **Parallel Amazon Cart & Saved vs. eBay Canada Comparison (`Amazon vs eBay`):** Every active Amazon Cart and Saved for Later item automatically links to a clean, editable parallel eBay Canada search query (`cross_market_links` and `cross_market_matches` tables), ranking matches head-to-head by true all-in checkout cost.
+- **Canadian Taxes & Landed Fees Engine (`src/tax.ts`):** Added all 13 Canadian province/territory tax rates plus Custom %, an eBay tax toggle (for tax-exempt private sellers), cross-border import/customs fee parsing and optional buffer %, and non-Prime Amazon shipping (< $35 CAD), recalculating every comparison live when settings change.
+- **Smart Steal Winner Alerts & Cross-Surface Highlighting:** eBay Canada matches only earn **eBay Steal** status and fire Discord embeds (with full Amazon vs. eBay tax/fee breakdowns) when they beat Amazon's all-in price AND represent a genuine deal against the normal all-in baseline (80/100+ with >=15% below normal, or custom target price hit), honoring quiet hours and 7-day cooldowns. Added `eBay Beats Amazon Right Now` on **Overview**, `Parallel eBay Canada Check` inside **Cart & Watchlist**, and tax controls in **Alerts & Discord**.
+- **Hybrid Scanning & Extension Queue Sweep (`v0.5.0`):** Supports unattended 24/7 eBay Browse API polling when credentials are set, plus a zero-API **Sweep Amazon vs eBay** background single-tab queue runner in the Companion Extension popup with live progress and stop control.
+- **4 New MCP Tools (22 Total) & Scriptable CLI:** Added `vantage_list_comparisons`, `vantage_get_comparison`, `vantage_update_comparison`, and `vantage_scan_comparisons` to `/mcp` and `vantage mcp`, plus `vantage compare list|get|scan` and `vantage settings` CLI commands with `--json`.
+
 ## 0.4.0 - 2026-12-19
 
 ### Changed

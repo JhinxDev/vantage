@@ -364,6 +364,33 @@
       if (cText && cText.length <= 40) conditionLabel = cText;
     }
 
+    let importCharges = 0;
+    const importMatch = fullText.match(
+      /(?:import charges|customs|duties)[^0-9]{0,24}(?:CA|US|AU|C)?\s*[\$£€]\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+\.\d{2}|\d+)/i,
+    );
+    if (importMatch) {
+      importCharges = parseMoney(importMatch[1]) ?? 0;
+    } else {
+      const revImportMatch = fullText.match(
+        /\+\s*(?:CA|US|AU|C)?\s*[\$£€]\s*(\d+(?:\.\d{2})?)\s*(?:import|customs|duties)/i,
+      );
+      if (revImportMatch) importCharges = parseMoney(revImportMatch[1]) ?? 0;
+    }
+
+    let sellerLocation = null;
+    if (typeof card.querySelector === "function") {
+      const locEl = card.querySelector(".s-item__location, .s-card__location, [class*='itemLocation']");
+      const lText = cleanText(locEl ? locEl.textContent : "");
+      if (lText) sellerLocation = lText.replace(/^from\s+/i, "").trim();
+    }
+    if (!sellerLocation && fullText) {
+      const locMatch = fullText.match(/\bfrom\s+([A-Z][A-Za-z .]{2,28})/);
+      if (locMatch) sellerLocation = cleanText(locMatch[1]);
+    }
+    const isCrossBorder = Boolean(
+      sellerLocation && !/\b(?:canada|ca)\b/i.test(sellerLocation),
+    );
+
     const imageUrl = extractBestImageUrl(card, ["img"]);
     const listingType = /\bbid(?:s)?\b|place bid|current bid/i.test(fullText) ? "auction" : "fixed";
     const inStock = !/\bended\b|\bout of stock\b|\bsold\b/i.test(fullText);
@@ -378,6 +405,9 @@
       conditionLabel,
       listedPrice,
       shippingCost,
+      importCharges,
+      sellerLocation,
+      isCrossBorder,
       listingType,
       inStock,
     };
@@ -396,6 +426,7 @@
 
     let query = "";
     let huntId = null;
+    let compareItemId = null;
     let isSoldComp = false;
     try {
       const u = new URL(String(href || `https://${domain}/sch/i.html`));
@@ -403,6 +434,10 @@
       const rawHuntId = u.searchParams.get("vantage_hunt");
       if (rawHuntId && /^\d+$/.test(rawHuntId)) {
         huntId = Number.parseInt(rawHuntId, 10);
+      }
+      const rawCompareId = u.searchParams.get("vantage_compare");
+      if (rawCompareId && /^\d+$/.test(rawCompareId)) {
+        compareItemId = Number.parseInt(rawCompareId, 10);
       }
       isSoldComp = u.searchParams.get("LH_Sold") === "1";
     } catch {
@@ -438,6 +473,9 @@
         listingType: extracted.listingType,
         listedPrice: extracted.listedPrice,
         shippingCost: extracted.shippingCost,
+        importCharges: extracted.importCharges || 0,
+        sellerLocation: extracted.sellerLocation || null,
+        isCrossBorder: Boolean(extracted.isCrossBorder),
         currency: extracted.currency,
         isSoldComp,
       });
@@ -447,6 +485,7 @@
       region,
       query,
       huntId,
+      compareItemId,
       isSoldComp,
       listings,
     };

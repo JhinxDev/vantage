@@ -2,7 +2,10 @@ const serverInput = document.getElementById("server-url");
 const tokenInput = document.getElementById("api-token");
 const saveBtn = document.getElementById("save-btn");
 const syncBtn = document.getElementById("sync-btn");
+const sweepBtn = document.getElementById("sweep-btn");
+const sweepStatusText = document.getElementById("sweep-status");
 const statusPill = document.getElementById("status-pill");
+let sweepPollTimer = null;
 const lastSyncText = document.getElementById("last-sync-text");
 const feedback = document.getElementById("feedback");
 
@@ -98,6 +101,45 @@ async function init() {
       setFeedback("Server reached, but the API token did not match. Generate a fresh token in Extension & Sync.", "err");
     }
   }
+  await refreshSweepStatus();
+}
+
+async function refreshSweepStatus() {
+  if (!sweepBtn || !sweepStatusText) return;
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: "GET_SWEEP_STATUS" });
+    const status = resp && resp.sweepStatus;
+    const running = Boolean((resp && resp.running) || (status && status.running));
+    sweepBtn.textContent = running ? "Stop Sweep" : "Sweep Amazon vs eBay";
+    if (status && status.message) {
+      sweepStatusText.textContent = status.message;
+    } else {
+      sweepStatusText.textContent = "";
+    }
+    if (running && !sweepPollTimer) {
+      sweepPollTimer = setInterval(() => void refreshSweepStatus(), 1200);
+    } else if (!running && sweepPollTimer) {
+      clearInterval(sweepPollTimer);
+      sweepPollTimer = null;
+    }
+  } catch {
+    // Ignore background wake errors
+  }
+}
+
+if (sweepBtn) {
+  sweepBtn.addEventListener("click", async () => {
+    const resp = await chrome.runtime.sendMessage({ type: "GET_SWEEP_STATUS" });
+    const running = Boolean(resp && resp.running);
+    if (running) {
+      await chrome.runtime.sendMessage({ type: "STOP_COMPARE_SWEEP" });
+      setFeedback("Stopping sweep after current item...", "");
+    } else {
+      await chrome.runtime.sendMessage({ type: "START_COMPARE_SWEEP" });
+      setFeedback("Started background eBay Canada sweep!", "ok");
+    }
+    setTimeout(() => void refreshSweepStatus(), 400);
+  });
 }
 
 saveBtn.addEventListener("click", async () => {

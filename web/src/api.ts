@@ -1,6 +1,12 @@
 import type {
   AlertLog,
   AppSettings,
+  CanadianProvinceCode,
+  CrossMarketComparisonDetail,
+  CrossMarketComparisonSummary,
+  CrossMarketLink,
+  CrossMarketMatch,
+  CrossMarketWinner,
   EbayBuyingFormat,
   EbayConditionFilter,
   EbayHunt,
@@ -14,6 +20,7 @@ import type {
   RegionCode,
   SensitivityPreset,
   SyncEvent,
+  TaxFeeSummary,
   TrackedItem,
 } from "./types";
 
@@ -147,6 +154,11 @@ export const api = {
     discordWebhookUrl?: string | null;
     ebayClientId?: string | null;
     ebayClientSecret?: string | null;
+    taxProvince?: CanadianProvinceCode;
+    customTaxRatePct?: number | null;
+    applyTaxOnEbay?: boolean;
+    ebayImportFeePct?: number;
+    amazonNonPrimeShipping?: number;
   }) =>
     request<{ settings: AppSettings }>("/api/settings", {
       method: "PUT",
@@ -232,6 +244,81 @@ export const api = {
   patchEbayHuntListing: (id: number, status: "tracked" | "dismissed" | "active") =>
     request<{ listing: EbayHuntListing; trackedItem: TrackedItem | null }>(
       `/api/hunts/ebay/listings/${id}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      },
+    ),
+
+  listComparisons: (params?: {
+    bucket?: "all" | "amazon_cart" | "amazon_saved";
+    winner?: "all" | CrossMarketWinner;
+    dealsOnly?: boolean;
+    q?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.bucket) sp.set("bucket", params.bucket);
+    if (params?.winner) sp.set("winner", params.winner);
+    if (params?.dealsOnly) sp.set("dealsOnly", "true");
+    if (params?.q) sp.set("q", params.q);
+    return request<{
+      comparisons: CrossMarketComparisonSummary[];
+      ebayApiConfigured: boolean;
+      taxSettings: TaxFeeSummary;
+    }>(`/api/compare?${sp.toString()}`);
+  },
+
+  getComparison: (amazonItemId: number) =>
+    request<CrossMarketComparisonDetail>(`/api/compare/${amazonItemId}`),
+
+  patchComparison: (
+    amazonItemId: number,
+    payload: Partial<{
+      query: string;
+      includeKeywords: string[];
+      excludeKeywords: string[];
+      canadaOnly: boolean;
+      conditionFilter: EbayConditionFilter;
+      buyingFormat: EbayBuyingFormat;
+      enabled: boolean;
+      notifyDiscord: boolean;
+      resetQuery: boolean;
+    }>,
+  ) =>
+    request<{
+      link: CrossMarketLink;
+      searchUrl: string;
+      soldCompsUrl: string;
+      comparison: CrossMarketComparisonDetail;
+    }>(`/api/compare/${amazonItemId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  scanComparison: (amazonItemId: number) =>
+    request<{
+      ok: boolean;
+      mode: "ebay_api" | "extension_research";
+      link: CrossMarketLink;
+      matches: CrossMarketMatch[];
+      alertsSent: number;
+      searchUrl: string;
+      soldCompsUrl: string;
+      error?: string;
+    }>(`/api/compare/${amazonItemId}/scan`, { method: "POST" }),
+
+  scanAllComparisons: () =>
+    request<{
+      ok: boolean;
+      mode: "ebay_api" | "extension_research";
+      scanned: number;
+      alertsSent: number;
+      queueLength: number;
+    }>("/api/compare/scan-all", { method: "POST" }),
+
+  patchComparisonMatch: (matchId: number, status: "active" | "tracked" | "dismissed") =>
+    request<{ match: CrossMarketMatch; link: CrossMarketLink | null; trackedItem: TrackedItem | null }>(
+      `/api/compare/matches/${matchId}`,
       {
         method: "PATCH",
         body: JSON.stringify({ status }),

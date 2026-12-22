@@ -8,7 +8,7 @@ interface CommandModalProps {
   items: TrackedItem[];
   onClose: () => void;
   onSelectItem: (itemId: number) => void;
-  onNavigate: (tab: "overview" | "items" | "ebay_hunts" | "radar" | "alerts" | "extension") => void;
+  onNavigate: (tab: "overview" | "items" | "compare" | "ebay_hunts" | "radar" | "alerts" | "extension") => void;
 }
 
 export function CommandModal({
@@ -26,9 +26,10 @@ export function CommandModal({
     .filter((i) => !q || i.title.toLowerCase().includes(q) || i.externalId.toLowerCase().includes(q))
     .slice(0, 8);
 
-  const navActions: Array<{ id: "overview" | "items" | "ebay_hunts" | "radar" | "alerts" | "extension"; label: string }> = [
+  const navActions: Array<{ id: "overview" | "items" | "compare" | "ebay_hunts" | "radar" | "alerts" | "extension"; label: string }> = [
     { id: "overview", label: "Go to Overview" },
     { id: "items", label: "Go to Cart & Watchlist" },
+    { id: "compare", label: "Go to Amazon vs eBay" },
     { id: "ebay_hunts", label: "Go to eBay Canada Hunts" },
     { id: "radar", label: "Go to Deal Radar" },
     { id: "alerts", label: "Go to Alerts & Discord" },

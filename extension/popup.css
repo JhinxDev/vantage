@@ -148,6 +148,22 @@ input:focus {
   color: var(--text);
 }
 
+.btn-full {
+  width: 100%;
+}
+
+.sweep-status {
+  margin: 0;
+  min-height: 14px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sweep-status:empty {
+  display: none;
+}
+
 .status-title {
   font-size: 12px;
   font-weight: 600;

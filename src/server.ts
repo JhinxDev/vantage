@@ -8,6 +8,7 @@ import {
   type FetchLike,
 } from "./collectors/amazon.js";
 import { isValidDiscordWebhookUrl, sendDiscordTestAlert } from "./collectors/discord.js";
+import { buildEbayCompareSearchUrl } from "./collectors/cross-market.js";
 import { buildEbayCanadaSearchUrl, type RawEbaySearchListing } from "./collectors/ebay-hunts.js";
 import {
   fetchKeepaChartPng,
@@ -20,6 +21,9 @@ import { createLocalMcpBackend, handleMcpRequest, type JsonRpcRequest } from "./
 import type { VantageScheduler } from "./scheduler.js";
 import { parseCouponText, parsePriceText } from "./scoring.js";
 import type {
+  CanadianProvinceCode,
+  CrossMarketMatch,
+  CrossMarketWinner,
   EbayBuyingFormat,
   EbayConditionFilter,
   EbayHuntListing,
@@ -113,6 +117,7 @@ function mapRawEbayListings(rawList: unknown[]): RawEbaySearchListing[] {
     if (!/^\d{9,15}$/.test(itemId)) continue;
     const listedPrice = parsePriceText(raw.listedPrice as string | number | undefined);
     const shippingCost = parsePriceText(raw.shippingCost as string | number | undefined) ?? 0;
+    const importCharges = parsePriceText(raw.importCharges as string | number | undefined) ?? 0;
     out.push({
       itemId,
       title: String(raw.title ?? "").trim(),
@@ -122,6 +127,9 @@ function mapRawEbayListings(rawList: unknown[]): RawEbaySearchListing[] {
       listingType: raw.listingType === "auction" ? "auction" : "fixed",
       listedPrice,
       shippingCost,
+      importCharges,
+      isCrossBorder: typeof raw.isCrossBorder === "boolean" ? raw.isCrossBorder : undefined,
+      sellerLocation: typeof raw.sellerLocation === "string" ? raw.sellerLocation : null,
       currency: typeof raw.currency === "string" ? raw.currency : "CAD",
       isSoldComp: Boolean(raw.isSoldComp),
     });
@@ -467,8 +475,9 @@ export function createVantageServer(options: VantageServerOptions): Server {
           touchedItems.push(...resSaved.syncedItems);
         }
 
-        // Bootstrap baselines for newly seen items and evaluate alerts
+        // Ensure parallel eBay Canada links, bootstrap baselines, and evaluate alerts
         for (const item of touchedItems) {
+          db.ensureCrossMarketLink(item.id);
           const withBaseline = await scheduler.bootstrapBaseline(item);
           const sent = await scheduler.evaluateAndNotifyItem(withBaseline);
           if (sent) alertsSent += 1;
@@ -874,6 +883,151 @@ export function createVantageServer(options: VantageServerOptions): Server {
         }
       }
 
+      // Parallel Amazon vs eBay Canada Comparison
+      if (pathname === "/api/compare" && method === "GET") {
+        const bucket = (reqUrl.searchParams.get("bucket") || "all") as
+          | "all"
+          | "amazon_cart"
+          | "amazon_saved";
+        const winner = (reqUrl.searchParams.get("winner") || "all") as "all" | CrossMarketWinner;
+        const dealsOnly = reqUrl.searchParams.get("dealsOnly") === "true" || reqUrl.searchParams.get("dealsOnly") === "1";
+        const search = reqUrl.searchParams.get("q") || "";
+        const comparisons = db.listCrossMarketComparisons({ bucket, winner, dealsOnly, search });
+        const settings = db.getSettings();
+        sendJson(res, 200, {
+          comparisons,
+          ebayApiConfigured: settings.ebayApiConfigured,
+          taxSettings: {
+            taxProvince: settings.taxProvince,
+            customTaxRatePct: settings.customTaxRatePct,
+            effectiveTaxRatePct: settings.effectiveTaxRatePct,
+            taxLabel: settings.taxLabel,
+            applyTaxOnEbay: settings.applyTaxOnEbay,
+            ebayImportFeePct: settings.ebayImportFeePct,
+            amazonNonPrimeShipping: settings.amazonNonPrimeShipping,
+          },
+        });
+        return;
+      }
+
+      if (pathname === "/api/compare/queue" && method === "GET") {
+        if (req.headers.origin?.startsWith("chrome-extension://") || req.headers.origin?.startsWith("moz-extension://")) {
+          const token = extractBearerToken(req);
+          if (!db.verifyApiToken(token)) {
+            sendJson(res, 401, { error: "Invalid or missing API token. Generate one in Extension & Sync." });
+            return;
+          }
+        }
+        const limit = Math.max(1, Math.min(100, Number.parseInt(reqUrl.searchParams.get("limit") || "50", 10) || 50));
+        const staleMinutes = Math.max(0, Number.parseInt(reqUrl.searchParams.get("staleMinutes") || "0", 10) || 0);
+        const queue = db.getCrossMarketSweepQueue(limit, staleMinutes);
+        sendJson(res, 200, { queue, ebayApiConfigured: Boolean(db.getEbayCredentials()) });
+        return;
+      }
+
+      if (pathname === "/api/compare/scan-all" && method === "POST") {
+        const result = await scheduler.scanAllCrossMarketItems(350);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const compareMatchPatch = pathname.match(/^\/api\/compare\/matches\/(\d+)$/);
+      if (compareMatchPatch && method === "PATCH") {
+        const matchId = Number.parseInt(compareMatchPatch[1], 10);
+        const body = await readJsonBody(req);
+        const nextStatus = String(body.status ?? "") as CrossMarketMatch["status"];
+        if (nextStatus !== "active" && nextStatus !== "tracked" && nextStatus !== "dismissed") {
+          sendJson(res, 400, { error: "Invalid match status" });
+          return;
+        }
+        const resTriage = scheduler.triageCrossMarketMatch(matchId, nextStatus);
+        if (!resTriage) {
+          sendJson(res, 404, { error: "Comparison match not found" });
+          return;
+        }
+        sendJson(res, 200, resTriage);
+        return;
+      }
+
+      const compareItemMatch = pathname.match(/^\/api\/compare\/(\d+)(?:\/(scan|ingest))?$/);
+      if (compareItemMatch) {
+        const amazonItemId = Number.parseInt(compareItemMatch[1], 10);
+        const sub = compareItemMatch[2];
+
+        if (sub === "scan" && method === "POST") {
+          const result = await scheduler.scanCrossMarketItem(amazonItemId);
+          if (!result) {
+            sendJson(res, 404, { error: "Amazon item not found" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (sub === "ingest" && method === "POST") {
+          const token = extractBearerToken(req);
+          if (!db.verifyApiToken(token)) {
+            sendJson(res, 401, { error: "Invalid or missing API token. Generate one in Extension & Sync." });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const rawListings = Array.isArray(body.listings) ? mapRawEbayListings(body.listings) : [];
+          const result = await scheduler.ingestCrossMarketListings(amazonItemId, rawListings, "extension");
+          if (!result) {
+            sendJson(res, 404, { error: "Amazon item not found" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (!sub && method === "GET") {
+          const detail = db.getCrossMarketComparison(amazonItemId);
+          if (!detail) {
+            sendJson(res, 404, { error: "Amazon item not found" });
+            return;
+          }
+          sendJson(res, 200, detail);
+          return;
+        }
+
+        if (!sub && method === "PATCH") {
+          const body = await readJsonBody(req);
+          const updated = db.patchCrossMarketLink(amazonItemId, {
+            query: typeof body.query === "string" ? body.query : undefined,
+            includeKeywords:
+              body.includeKeywords !== undefined ? parseKeywordList(body.includeKeywords) : undefined,
+            excludeKeywords:
+              body.excludeKeywords !== undefined ? parseKeywordList(body.excludeKeywords) : undefined,
+            canadaOnly: body.canadaOnly !== undefined ? Boolean(body.canadaOnly) : undefined,
+            conditionFilter:
+              typeof body.conditionFilter === "string"
+                ? (body.conditionFilter as EbayConditionFilter)
+                : undefined,
+            buyingFormat:
+              typeof body.buyingFormat === "string"
+                ? (body.buyingFormat as EbayBuyingFormat)
+                : undefined,
+            enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+            notifyDiscord:
+              body.notifyDiscord !== undefined ? Boolean(body.notifyDiscord) : undefined,
+            resetQuery: Boolean(body.resetQuery),
+          });
+          if (!updated) {
+            sendJson(res, 404, { error: "Amazon item not found" });
+            return;
+          }
+          const detail = db.getCrossMarketComparison(amazonItemId);
+          sendJson(res, 200, {
+            link: updated,
+            searchUrl: buildEbayCompareSearchUrl(amazonItemId, updated),
+            soldCompsUrl: buildEbayCompareSearchUrl(amazonItemId, updated, { soldComps: true }),
+            comparison: detail,
+          });
+          return;
+        }
+      }
+
       // Alerts & Discord
       if (pathname === "/api/alerts" && method === "GET") {
         const status = (reqUrl.searchParams.get("status") || "all") as "all" | "sent" | "suppressed" | "failed";
@@ -952,6 +1106,24 @@ export function createVantageServer(options: VantageServerOptions): Server {
           ebayClientSecret:
             body.ebayClientSecret !== undefined
               ? (body.ebayClientSecret as string | null)
+              : undefined,
+          taxProvince:
+            typeof body.taxProvince === "string"
+              ? (body.taxProvince.toUpperCase() as CanadianProvinceCode)
+              : undefined,
+          customTaxRatePct:
+            body.customTaxRatePct !== undefined
+              ? body.customTaxRatePct === null || body.customTaxRatePct === ""
+                ? null
+                : Number(body.customTaxRatePct)
+              : undefined,
+          applyTaxOnEbay:
+            body.applyTaxOnEbay !== undefined ? Boolean(body.applyTaxOnEbay) : undefined,
+          ebayImportFeePct:
+            body.ebayImportFeePct !== undefined ? Number(body.ebayImportFeePct) : undefined,
+          amazonNonPrimeShipping:
+            body.amazonNonPrimeShipping !== undefined
+              ? Number(body.amazonNonPrimeShipping)
               : undefined,
         });
         sendJson(res, 200, { settings: updated });

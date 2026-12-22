@@ -7,7 +7,7 @@
     <a href="https://github.com/JhinxDev/vantage/releases/latest"><img src="https://img.shields.io/github/v/release/JhinxDev/vantage?color=6366f1&style=flat-square" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Node-24%2B-3b82f6?style=flat-square" alt="Node 24+" />
     <img src="https://img.shields.io/badge/Extension-Chrome%20%26%20Edge%20MV3-8b5cf6?style=flat-square" alt="Chrome & Edge MV3 Extension" />
-    <img src="https://img.shields.io/badge/MCP-18%20Tools-10b981?style=flat-square" alt="18 MCP Tools" />
+    <img src="https://img.shields.io/badge/MCP-22%20Tools-10b981?style=flat-square" alt="22 MCP Tools" />
     <a href="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml/badge.svg" alt="Publish container image (GHCR)" /></a>
   </p>
@@ -22,7 +22,7 @@
   </p>
 </div>
 
-**Vantage** (`v0.3.1`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, and inspect full-lifetime Amazon price history before you buy.
+**Vantage** (`v0.5.0`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, compare Amazon Cart/Saved items against eBay Canada all-in with taxes and fees, and inspect full-lifetime Amazon price history before you buy.
 
 <div align="center">
   <img src="docs/screenshots/overview.png" alt="Vantage Overview showing tracked items, active steals, and 14-day cart value history" width="960" />
@@ -39,7 +39,8 @@
 - **eBay Canada Deal Hunts:** Search any product with required code words, junk-word exclusions (`box only`, `for parts`, `broken`), and **Canada Only** seller/shipping filters (`LH_PrefLoc=1` / `itemLocationCountry:CA`) to calculate live Canada Market Median pricing and spot underpriced Buy It Now or auction listings.
 - **Keyword Deal Radar:** Polls RedFlagDeals Hot Deals and CamelCamelCamel Top Drops against custom include/exclude keyword rules with price caps and minimum community score filters.
 - **Anti-mediocre Discord alerts:** Defaults to **Strict (Steals Only)** with rich embeds, custom quiet hours, and a 7-day cooldown per item unless the price drops an additional 5% or `$5`.
-- **Built-in MCP server (18 tools):** Exposes items, target prices, refreshes, eBay Canada Hunts, Deal Radar rules, and Discord alerts over Streamable HTTP (`/mcp`) and local stdio (`vantage mcp`).
+- **Parallel Amazon vs. eBay Canada comparison:** Every Amazon Cart and Saved for Later item automatically gets a clean parallel eBay Canada search with Canadian province tax rates (all 13 provinces/territories + Custom %), parsed import/customs fees, working-condition defaults (excluding parts/broken/box-only), a 1-click extension Queue Sweep, and strict **eBay Steal** Discord alerts when eBay beats Amazon all-in AND normal baseline value.
+- **Built-in MCP server (22 tools):** Exposes items, target prices, refreshes, Amazon vs eBay comparisons, eBay Canada Hunts, Deal Radar rules, and Discord alerts over Streamable HTTP (`/mcp`) and local stdio (`vantage mcp`), plus scriptable CLI commands (`vantage compare list|get|scan --json`).
 - **Multi-region ready:** Supports `CA` (`amazon.ca` / `ebay.ca`), `US` (`amazon.com` / `ebay.com`), `UK` (`amazon.co.uk` / `ebay.co.uk`), `DE`, and `FR`.
 
 ```text
@@ -160,9 +161,9 @@ Set `VANTAGE_MCP_REQUIRE_AUTH=true` on the server if you want `/mcp` requests to
 
 Omit `--url` to operate directly against your local `VANTAGE_DATA_DIR` SQLite database (`npm run mcp`).
 
-### Exposed MCP Tools (18)
+### Exposed MCP Tools (22)
 
-`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_list_ebay_hunts` · `vantage_create_ebay_hunt` · `vantage_get_ebay_hunt` · `vantage_research_ebay_hunt` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
+`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_list_comparisons` · `vantage_get_comparison` · `vantage_update_comparison` · `vantage_scan_comparisons` · `vantage_list_ebay_hunts` · `vantage_create_ebay_hunt` · `vantage_get_ebay_hunt` · `vantage_research_ebay_hunt` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
 
 ---
 
@@ -175,6 +176,7 @@ Omit `--url` to operate directly against your local `VANTAGE_DATA_DIR` SQLite da
 | `VANTAGE_DATA_DIR` | `./data` | Directory where `vantage.sqlite` is stored (`/data` in Docker) |
 | `VANTAGE_DEFAULT_REGION` | `CA` | Default marketplace region (`CA`, `US`, `UK`, `DE`, `FR`) |
 | `VANTAGE_DEFAULT_CURRENCY` | `CAD` | Default currency code (`CAD`, `USD`, `GBP`, `EUR`) |
+| `VANTAGE_TAX_PROVINCE` | `ON` | Default Canadian province tax preset (`QC`, `ON`, `BC`, `AB`, etc. or `CUSTOM`) |
 | `VANTAGE_CHECK_INTERVAL_MINUTES` | `240` | Background price refresh cadence in minutes |
 | `VANTAGE_RADAR_INTERVAL_MINUTES` | `45` | Keyword Deal Radar and eBay API Hunt scan cadence in minutes |
 | `VANTAGE_MCP_REQUIRE_AUTH` | `false` | Require `Bearer` API token on `/mcp` requests when `true` |

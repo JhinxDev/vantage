@@ -1,10 +1,12 @@
 import { createInterface } from "node:readline";
 import type { FetchLike } from "./collectors/amazon.js";
+import { buildEbayCompareSearchUrl } from "./collectors/cross-market.js";
 import { buildEbayCanadaSearchUrl } from "./collectors/ebay-hunts.js";
 import type { VantageDatabase } from "./db.js";
 import type { VantageScheduler } from "./scheduler.js";
 import { parsePriceText } from "./scoring.js";
 import type {
+  CrossMarketWinner,
   EbayBuyingFormat,
   EbayConditionFilter,
   ItemBucket,
@@ -78,6 +80,28 @@ export interface VantageMcpBackend {
   }): Promise<unknown>;
   getEbayHunt(id: number): Promise<unknown | null> | unknown | null;
   researchEbayHunt(id: number): Promise<unknown | null>;
+  listComparisons(filters: {
+    bucket?: "all" | "amazon_cart" | "amazon_saved";
+    winner?: "all" | CrossMarketWinner;
+    dealsOnly?: boolean;
+    search?: string;
+  }): Promise<unknown> | unknown;
+  getComparison(amazonItemId: number): Promise<unknown | null> | unknown | null;
+  updateComparison(
+    amazonItemId: number,
+    patch: {
+      query?: string;
+      includeKeywords?: string[];
+      excludeKeywords?: string[];
+      canadaOnly?: boolean;
+      conditionFilter?: EbayConditionFilter;
+      buyingFormat?: EbayBuyingFormat;
+      enabled?: boolean;
+      notifyDiscord?: boolean;
+      resetQuery?: boolean;
+    },
+  ): Promise<unknown | null> | unknown | null;
+  scanComparisons(amazonItemId?: number): Promise<unknown | null>;
 }
 
 export const VANTAGE_MCP_TOOLS = [
@@ -296,6 +320,64 @@ export const VANTAGE_MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "vantage_list_comparisons",
+    description: "List parallel Amazon Cart & Saved for Later vs eBay Canada all-in tax-and-fee comparisons with winner verdicts and savings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bucket: { type: "string", enum: ["all", "amazon_cart", "amazon_saved"] },
+        winner: { type: "string", enum: ["all", "ebay", "amazon", "tie", "pending"] },
+        dealsOnly: { type: "boolean" },
+        search: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vantage_get_comparison",
+    description: "Get full side-by-side all-in tax/fee breakdown and ranked eBay Canada matches for an Amazon tracked item ID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amazonItemId: { type: "number" },
+      },
+      required: ["amazonItemId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vantage_update_comparison",
+    description: "Edit the parallel eBay Canada search query, keywords, condition/format filters, or Discord alert toggle for an Amazon item.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amazonItemId: { type: "number" },
+        query: { type: "string" },
+        includeKeywords: { type: "array", items: { type: "string" } },
+        excludeKeywords: { type: "array", items: { type: "string" } },
+        canadaOnly: { type: "boolean" },
+        conditionFilter: { type: "string", enum: ["any", "new", "open_box", "used", "refurbished"] },
+        buyingFormat: { type: "string", enum: ["all", "bin", "auction"] },
+        enabled: { type: "boolean" },
+        notifyDiscord: { type: "boolean" },
+        resetQuery: { type: "boolean" },
+      },
+      required: ["amazonItemId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vantage_scan_comparisons",
+    description: "Trigger an immediate parallel eBay Canada comparison scan for one Amazon item ID or all linked Amazon items.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amazonItemId: { type: "number" },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export function createLocalMcpBackend(
@@ -378,6 +460,29 @@ export function createLocalMcpBackend(
       };
     },
     researchEbayHunt: (id) => scheduler.researchEbayHunt(id),
+    listComparisons: (filters) => {
+      const settings = db.getSettings();
+      return {
+        comparisons: db.listCrossMarketComparisons(filters),
+        ebayApiConfigured: settings.ebayApiConfigured,
+        taxLabel: settings.taxLabel,
+        effectiveTaxRatePct: settings.effectiveTaxRatePct,
+      };
+    },
+    getComparison: (amazonItemId) => db.getCrossMarketComparison(amazonItemId),
+    updateComparison: (amazonItemId, patch) => {
+      const updated = db.patchCrossMarketLink(amazonItemId, patch);
+      if (!updated) return null;
+      return {
+        link: updated,
+        searchUrl: buildEbayCompareSearchUrl(amazonItemId, updated),
+        soldCompsUrl: buildEbayCompareSearchUrl(amazonItemId, updated, { soldComps: true }),
+      };
+    },
+    scanComparisons: (amazonItemId) =>
+      amazonItemId !== undefined
+        ? scheduler.scanCrossMarketItem(amazonItemId)
+        : scheduler.scanAllCrossMarketItems(350),
   };
 }
 
@@ -473,6 +578,24 @@ export function createRemoteMcpBackend(
       requestJson("/api/hunts/ebay", { method: "POST", body: JSON.stringify(input) }),
     getEbayHunt: (id) => requestJson(`/api/hunts/ebay/${id}`),
     researchEbayHunt: (id) => requestJson(`/api/hunts/ebay/${id}/research`, { method: "POST" }),
+    listComparisons: (filters) => {
+      const qs = new URLSearchParams();
+      if (filters.bucket) qs.set("bucket", filters.bucket);
+      if (filters.winner) qs.set("winner", filters.winner);
+      if (filters.dealsOnly) qs.set("dealsOnly", "true");
+      if (filters.search) qs.set("q", filters.search);
+      return requestJson(`/api/compare?${qs.toString()}`);
+    },
+    getComparison: (amazonItemId) => requestJson(`/api/compare/${amazonItemId}`),
+    updateComparison: (amazonItemId, patch) =>
+      requestJson(`/api/compare/${amazonItemId}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }),
+    scanComparisons: (amazonItemId) =>
+      amazonItemId !== undefined
+        ? requestJson(`/api/compare/${amazonItemId}/scan`, { method: "POST" })
+        : requestJson("/api/compare/scan-all", { method: "POST" }),
   };
 }
 
@@ -698,6 +821,55 @@ export async function handleMcpRequest(
         const research = await backend.researchEbayHunt(id);
         if (!research) throw new Error(`eBay Hunt ${id} not found`);
         data = research;
+      } else if (name === "vantage_list_comparisons") {
+        data = await backend.listComparisons({
+          bucket: args.bucket
+            ? (String(args.bucket) as "all" | "amazon_cart" | "amazon_saved")
+            : "all",
+          winner: args.winner ? (String(args.winner) as "all" | CrossMarketWinner) : "all",
+          dealsOnly: Boolean(args.dealsOnly),
+          search: args.search ? String(args.search) : "",
+        });
+      } else if (name === "vantage_get_comparison") {
+        const amazonItemId = asNumericId(args.amazonItemId, "amazonItemId");
+        const detail = await backend.getComparison(amazonItemId);
+        if (!detail) throw new Error(`Comparison for Amazon item ${amazonItemId} not found`);
+        data = detail;
+      } else if (name === "vantage_update_comparison") {
+        const amazonItemId = asNumericId(args.amazonItemId, "amazonItemId");
+        const toArr = (v: unknown) =>
+          Array.isArray(v)
+            ? v.map((k) => String(k).trim()).filter(Boolean)
+            : typeof v === "string"
+              ? v
+                  .split(",")
+                  .map((k) => k.trim())
+                  .filter(Boolean)
+              : undefined;
+        const updated = await backend.updateComparison(amazonItemId, {
+          query: typeof args.query === "string" ? args.query : undefined,
+          includeKeywords: toArr(args.includeKeywords),
+          excludeKeywords: toArr(args.excludeKeywords),
+          canadaOnly: args.canadaOnly !== undefined ? Boolean(args.canadaOnly) : undefined,
+          conditionFilter: args.conditionFilter
+            ? (String(args.conditionFilter) as EbayConditionFilter)
+            : undefined,
+          buyingFormat: args.buyingFormat
+            ? (String(args.buyingFormat) as EbayBuyingFormat)
+            : undefined,
+          enabled: args.enabled !== undefined ? Boolean(args.enabled) : undefined,
+          notifyDiscord:
+            args.notifyDiscord !== undefined ? Boolean(args.notifyDiscord) : undefined,
+          resetQuery: Boolean(args.resetQuery),
+        });
+        if (!updated) throw new Error(`Comparison for Amazon item ${amazonItemId} not found`);
+        data = updated;
+      } else if (name === "vantage_scan_comparisons") {
+        const hasId = args.amazonItemId !== undefined && args.amazonItemId !== null;
+        const amazonItemId = hasId ? asNumericId(args.amazonItemId, "amazonItemId") : undefined;
+        const scanRes = await backend.scanComparisons(amazonItemId);
+        if (!scanRes) throw new Error(`Comparison for Amazon item ${amazonItemId} not found`);
+        data = scanRes;
       } else {
         return fail(-32601, `Unknown MCP tool: ${name}`);
       }

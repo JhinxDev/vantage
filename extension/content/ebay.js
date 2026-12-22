@@ -40,6 +40,13 @@
   function syncSearchResults(force) {
     const payload = collectSearchResults();
     if (payload.listings.length === 0) {
+      if (!force && payload.compareItemId) {
+        return chrome.runtime.sendMessage({
+          type: "INGEST_EBAY_SEARCH",
+          force: false,
+          payload,
+        });
+      }
       return Promise.resolve({
         ok: false,
         error: "No priced eBay listings found on this search page yet.",
@@ -96,7 +103,7 @@
     }
   } else if (isSearchPage()) {
     const initial = collectSearchResults();
-    if (initial.huntId) {
+    if (initial.huntId || initial.compareItemId) {
       setTimeout(() => {
         syncSearchResults(false).catch(() => {});
       }, 1500);

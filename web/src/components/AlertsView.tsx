@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Bell, Check, Send, ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import { formatCurrency, formatRelativeTime } from "../format";
-import type { AlertLog, AppSettings, RegionCode, SensitivityPreset } from "../types";
+import type { AlertLog, AppSettings, CanadianProvinceCode, RegionCode, SensitivityPreset } from "../types";
 
 interface AlertsViewProps {
   settings: AppSettings | null;
@@ -41,6 +41,23 @@ const REGIONS: Array<{ region: RegionCode; currency: string; label: string }> = 
   { region: "FR", currency: "EUR", label: "France (amazon.fr / ebay.fr · EUR)" },
 ];
 
+const PROVINCES: Array<{ code: CanadianProvinceCode; label: string }> = [
+  { code: "QC", label: "Quebec (14.975% GST+QST)" },
+  { code: "ON", label: "Ontario (13% HST)" },
+  { code: "BC", label: "British Columbia (12% GST+PST)" },
+  { code: "AB", label: "Alberta (5% GST)" },
+  { code: "MB", label: "Manitoba (12% GST+RST)" },
+  { code: "SK", label: "Saskatchewan (11% GST+PST)" },
+  { code: "NB", label: "New Brunswick (15% HST)" },
+  { code: "NL", label: "Newfoundland & Labrador (15% HST)" },
+  { code: "NS", label: "Nova Scotia (14% HST)" },
+  { code: "PE", label: "Prince Edward Island (15% HST)" },
+  { code: "NT", label: "Northwest Territories (5% GST)" },
+  { code: "NU", label: "Nunavut (5% GST)" },
+  { code: "YT", label: "Yukon (5% GST)" },
+  { code: "CUSTOM", label: "Custom Tax %" },
+];
+
 export function AlertsView({ settings, alerts, onUpdated }: AlertsViewProps) {
   const [webhookInput, setWebhookInput] = useState("");
   const [sensitivity, setSensitivity] = useState<SensitivityPreset>(
@@ -51,6 +68,15 @@ export function AlertsView({ settings, alerts, onUpdated }: AlertsViewProps) {
   const [quietEnabled, setQuietEnabled] = useState(settings?.quietHoursEnabled ?? false);
   const [quietStart, setQuietStart] = useState(settings?.quietHoursStart ?? "23:00");
   const [quietEnd, setQuietEnd] = useState(settings?.quietHoursEnd ?? "07:30");
+  const [taxProvince, setTaxProvince] = useState<CanadianProvinceCode>(settings?.taxProvince ?? "ON");
+  const [customTaxRate, setCustomTaxRate] = useState(
+    settings?.customTaxRatePct !== null && settings?.customTaxRatePct !== undefined
+      ? String(settings.customTaxRatePct)
+      : "",
+  );
+  const [applyTaxOnEbay, setApplyTaxOnEbay] = useState(settings?.applyTaxOnEbay ?? true);
+  const [ebayImportFeePct, setEbayImportFeePct] = useState(String(settings?.ebayImportFeePct ?? 0));
+  const [nonPrimeShipping, setNonPrimeShipping] = useState(String(settings?.amazonNonPrimeShipping ?? 6.99));
   const [logFilter, setLogFilter] = useState<"all" | "sent" | "suppressed" | "failed">("all");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -64,6 +90,11 @@ export function AlertsView({ settings, alerts, onUpdated }: AlertsViewProps) {
     setQuietEnabled(settings.quietHoursEnabled);
     setQuietStart(settings.quietHoursStart);
     setQuietEnd(settings.quietHoursEnd);
+    setTaxProvince(settings.taxProvince);
+    setCustomTaxRate(settings.customTaxRatePct !== null ? String(settings.customTaxRatePct) : "");
+    setApplyTaxOnEbay(settings.applyTaxOnEbay);
+    setEbayImportFeePct(String(settings.ebayImportFeePct));
+    setNonPrimeShipping(String(settings.amazonNonPrimeShipping));
   }, [settings]);
 
   async function handleSaveSettings(e: React.FormEvent) {
@@ -80,6 +111,14 @@ export function AlertsView({ settings, alerts, onUpdated }: AlertsViewProps) {
         quietHoursEnabled: quietEnabled,
         quietHoursStart: quietStart,
         quietHoursEnd: quietEnd,
+        taxProvince,
+        customTaxRatePct:
+          taxProvince === "CUSTOM" && customTaxRate.trim()
+            ? Number.parseFloat(customTaxRate)
+            : null,
+        applyTaxOnEbay,
+        ebayImportFeePct: Number.parseFloat(ebayImportFeePct) || 0,
+        amazonNonPrimeShipping: Number.parseFloat(nonPrimeShipping) || 0,
         ...(webhookInput.trim() ? { discordWebhookUrl: webhookInput.trim() } : {}),
       });
       setWebhookInput("");
@@ -248,6 +287,74 @@ export function AlertsView({ settings, alerts, onUpdated }: AlertsViewProps) {
               onChange={(e) => setCooldownHours(e.target.value)}
               className="v-input px-3 py-2 text-sm tabular-nums"
             />
+          </label>
+        </div>
+
+        <div className="v-subcard flex flex-col gap-3 p-4">
+          <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+            Canadian Taxes &amp; Landed Fees (Amazon vs eBay)
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs sm:col-span-2" style={{ color: "var(--text-secondary)" }}>
+              Province / Tax Rate
+              <select
+                value={taxProvince}
+                onChange={(e) => setTaxProvince(e.target.value as CanadianProvinceCode)}
+                className="v-input px-3 py-1.5 text-sm"
+              >
+                {PROVINCES.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {taxProvince === "CUSTOM" && (
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                Custom Tax %
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  max="35"
+                  value={customTaxRate}
+                  onChange={(e) => setCustomTaxRate(e.target.value)}
+                  className="v-input px-3 py-1.5 text-sm tabular-nums"
+                />
+              </label>
+            )}
+            <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+              Cross-Border Import Buffer (%)
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                max="35"
+                value={ebayImportFeePct}
+                onChange={(e) => setEbayImportFeePct(e.target.value)}
+                className="v-input px-3 py-1.5 text-sm tabular-nums"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+              Amazon Non-Prime Ship (&lt;$35)
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                value={nonPrimeShipping}
+                onChange={(e) => setNonPrimeShipping(e.target.value)}
+                className="v-input px-3 py-1.5 text-sm tabular-nums"
+              />
+            </label>
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={applyTaxOnEbay}
+              onChange={(e) => setApplyTaxOnEbay(e.target.checked)}
+            />
+            Apply province tax on eBay Canada listings (uncheck for private tax-exempt sellers)
           </label>
         </div>
 
