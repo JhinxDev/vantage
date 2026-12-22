@@ -446,13 +446,41 @@
 
     const seen = new Set();
     const listings = [];
-    const cards =
-      typeof doc.querySelectorAll === "function"
-        ? doc.querySelectorAll(".srp-results li.s-card, .srp-results li.s-item, ul.srp-results > li")
-        : [];
+    const resultsList =
+      typeof doc.querySelector === "function"
+        ? doc.querySelector("ul.srp-results, .srp-results")
+        : null;
+    const rawChildren =
+      resultsList && resultsList.children && resultsList.children.length
+        ? [...resultsList.children]
+        : typeof doc.querySelectorAll === "function"
+          ? [...doc.querySelectorAll(".srp-results li.s-card, .srp-results li.s-item, ul.srp-results > li")]
+          : [];
 
-    for (const card of cards) {
+    for (const card of rawChildren) {
+      const cls = String((typeof card.getAttribute === "function" ? card.getAttribute("class") : "") || card.className || "");
+      const rawText = cleanText(card.textContent || "");
+
+      // Stop immediately at eBay's degraded "Results matching fewer words" fallback divider
+      if (
+        /REWRITE_START|srp-river-answer--REWRITE/i.test(cls) ||
+        /results matching fewer words|showing results for|no exact matches found/i.test(rawText)
+      ) {
+        break;
+      }
+
       if (isIgnoredEbayChrome(card)) continue;
+
+      // Skip sponsored/promoted cards inside the main results list
+      if (typeof card.querySelector === "function") {
+        const sponsorTag = card.querySelector(
+          ".s-item__title--tag, .s-card__attribute-row, [class*='sponsored']",
+        );
+        if (sponsorTag && /\bsponsored\b/i.test(cleanText(sponsorTag.textContent || ""))) {
+          continue;
+        }
+      }
+
       const linkEl = typeof card.querySelector === "function" ? card.querySelector("a[href*='/itm/']") : null;
       const linkHref = linkEl && typeof linkEl.getAttribute === "function" ? linkEl.getAttribute("href") || "" : "";
       const idMatch = linkHref.match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/);

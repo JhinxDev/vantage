@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   deriveEbayQueryFromAmazonTitle,
   evaluateCrossMarketMatches,
+  extractProductIdentity,
 } from "../src/collectors/cross-market.js";
 import { loadConfig } from "../src/config.js";
 import { VantageDatabase } from "../src/db.js";
@@ -367,6 +368,332 @@ test("end-to-end /api/compare lifecycle: auto-link, ingest, Discord alert, coold
   } finally {
     server.close();
     db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("out-of-stock $0 Amazon items return null allInPrice instead of shipping-only totals", () => {
+  const res = computeAmazonAllIn(
+    {
+      listedPrice: 0,
+      couponDiscount: 0,
+      shippingCost: 0,
+      effectivePrice: 0,
+      isPrime: false,
+      median90d: null,
+      camelAvg90d: null,
+    },
+    {
+      taxProvince: "QC",
+      customTaxRatePct: null,
+      applyTaxOnEbay: true,
+      ebayImportFeePct: 0,
+      amazonNonPrimeShipping: 6.99,
+    },
+  );
+  assert.equal(res.subtotal, null);
+  assert.equal(res.allInPrice, null);
+  assert.equal(res.shipping, 0);
+  assert.equal(res.estimatedTax, 0);
+});
+
+test("strict identity gate rejects all 12 real-world false positives and keeps exact matches", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vantage-cm-strict-"));
+  const config = loadConfig({ VANTAGE_DATA_DIR: dir, VANTAGE_DEFAULT_REGION: "CA", VANTAGE_DEFAULT_CURRENCY: "CAD" });
+  const db = new VantageDatabase(config);
+  try {
+    db.updateSettings({ taxProvince: "QC", applyTaxOnEbay: true });
+    const settings = db.getSettings();
+
+    const rejectCases: Array<{ amzTitle: string; amzPrice: number; badEbayTitle: string; badPrice: number; badCond?: string }> = [
+      {
+        amzTitle: 'MSI Pro MP161E6 Portable Monitor, 15.6" FHD IPS 1080p, USB Type-C, Mini-HDMI',
+        amzPrice: 94.99,
+        badEbayTitle: '15.6" 1080P Portable Monitor USB C Mini HDMI Plug & Play IPS LCD Gaming Monitor',
+        badPrice: 49.99,
+      },
+      {
+        amzTitle: "Razer Viper V3 Pro SE Wireless Gaming Mouse, 95 Hr Battery, 54g, Black | 35K DPI",
+        amzPrice: 99.98,
+        badEbayTitle: "Razer Atheris wireless Gaming Mouse - RC30-021702 - Tested Good no Dongle",
+        badPrice: 20,
+      },
+      {
+        amzTitle: "Razer Viper V3 Pro SE Wireless Gaming Mouse, 95 Hr Battery, 54g, Black | 35K DPI",
+        amzPrice: 99.98,
+        badEbayTitle: "Razer Viper V2 Pro Wireless Gaming Mouse Black",
+        badPrice: 70,
+      },
+      {
+        amzTitle: "Casio LK-S450 Lighted 61-key Portable Arranger Keyboard Bundle with Stand",
+        amzPrice: 489.99,
+        badEbayTitle: "Casio Casiotone CT-S300 61-Key Keyboard Touch Sensitive w/ AC Adapter READ COND",
+        badPrice: 99.99,
+      },
+      {
+        amzTitle: "Honeywell HWC778BC Dual Comfort Cool Mist + Warm Steam Humidifier, Black",
+        amzPrice: 137.99,
+        badEbayTitle: "Honeywell HWM845BC Soothing Comfort Warm Mist Humidifier, Black",
+        badPrice: 40.88,
+      },
+      {
+        amzTitle: "Cricut EasyPress SE Taupe 9 x 9 Heat Press + EasyPress Mat, 12 x 12",
+        amzPrice: 113.78,
+        badEbayTitle: "Cricut Smart Iron, Grass Green (13in x 3ft) | HTV Heat Transfer Vinyl - Matle",
+        badPrice: 22.99,
+      },
+      {
+        amzTitle: "PETLIBRO Upgrade Cat Water Fountain, Dockstream 2 Smart App Monitoring 3L",
+        amzPrice: 109.99,
+        badEbayTitle: "Set of 3 GOLDTONE 6-Chamber Replacement Pet Water Filters - Drinkwell Fountains",
+        badPrice: 9.99,
+      },
+      {
+        amzTitle: "UGREEN KVM Switch 1 Monitor 2 Computers HDMI KVM Switch | Support 4K@60Hz",
+        amzPrice: 39.99,
+        badEbayTitle: "4K HDMI Switch Box 60Hz Splitter Adapter Bi-Directional 2 in 1 Out or 1 in 2 Out",
+        badPrice: 14.95,
+      },
+      {
+        amzTitle: "Lamicall Portable Car Tire Inflator - Air Compressor [150 PSI] Cordless Air Pump",
+        amzPrice: 64.99,
+        badEbayTitle: "1-Pack Brass Tire Air Chuck, Locking Quick Connect Inflator Hose Adapter",
+        badPrice: 7.99,
+      },
+      {
+        amzTitle: "DEEPLEE PLA MATTE 2.0 Filament 1.75mm Black 2KG | Matte Finish PLA 3D Printer Filaments",
+        amzPrice: 32.39,
+        badEbayTitle: "3D Pen PLA Filament Refills 1.75mm 36M 50M 100M 150M 200M Colour Pack",
+        badPrice: 13.99,
+      },
+      {
+        amzTitle: "Kiprim Laser Distance Measure High Accuracy 50M LD50E Laser Tape Measure",
+        amzPrice: 26.09,
+        badEbayTitle: "MiLESEEY Laser Measure Device 50M, Laser Distance Meter With 2 Spirit Level",
+        badPrice: 16.99,
+      },
+      {
+        amzTitle: "Rii Wireless and Bluetooth Touch TV Keyboard with Media Control-Black | BT 5.1+2.4G",
+        amzPrice: 35.99,
+        badEbayTitle: "Rii MX3 Air Fly Mouse 2.4GHz Wireless Keyboard Remote control for PC Android Tv",
+        badPrice: 10.99,
+      },
+      {
+        amzTitle: "CYBEART | Artemis 52g Ultra-Light Wireless Gaming Mouse | Dual 300mA Hyperswap",
+        amzPrice: 67.99,
+        badEbayTitle: "Jokab Safety E1T 1,5s Safety Expansion Relay 300mA 10V 3W E1T 847.0358",
+        badPrice: 95,
+      },
+    ];
+
+    for (let i = 0; i < rejectCases.length; i++) {
+      const c = rejectCases[i];
+      const item = db.upsertItem({
+        marketplace: "amazon",
+        region: "CA",
+        externalId: `B0REJ${String(i).padStart(5, "0")}`,
+        bucket: "amazon_saved",
+        url: `https://www.amazon.ca/dp/B0REJ${String(i).padStart(5, "0")}`,
+        title: c.amzTitle,
+        currency: "CAD",
+        listedPrice: c.amzPrice,
+        isPrime: true,
+        freshnessStatus: "extension_sync",
+        snapshotSource: "extension",
+      }).item;
+      const link = db.ensureCrossMarketLink(item.id)!;
+      const res = evaluateCrossMarketMatches(
+        item,
+        link,
+        [
+          {
+            itemId: `8000000000${String(i).padStart(2, "0")}`,
+            title: c.badEbayTitle,
+            conditionLabel: c.badCond ?? "Brand New",
+            listedPrice: c.badPrice,
+            shippingCost: 0,
+            listingType: "fixed",
+          },
+        ],
+        settings,
+      );
+      assert.equal(
+        res.matches.length,
+        0,
+        `Expected rejection for "${c.badEbayTitle}" vs "${c.amzTitle}" (query="${link.query}")`,
+      );
+    }
+
+    // Positive exact-match cases
+    const acceptCases: Array<{ amzTitle: string; amzPrice: number; goodEbayTitle: string; goodPrice: number; expectedQueryRe: RegExp }> = [
+      {
+        amzTitle: "PETLIBRO RFID Automatic Cat Feeder with Collar Tag Sensor | White, 3L",
+        amzPrice: 179.54,
+        goodEbayTitle: "PETLIBRO RFID Automatic Cat Feeder, 5G Wi-Fi Automatic Pet Feeder, 3L Cat Feeder",
+        goodPrice: 150,
+        expectedQueryRe: /PETLIBRO/i,
+      },
+      {
+        amzTitle: "Razer Viper V3 Pro SE Wireless Gaming Mouse, 95 Hr Battery, 54g, Black | 35K DPI",
+        amzPrice: 150,
+        goodEbayTitle: "Razer Viper V3 Pro Wireless Gaming Mouse Black Open Box",
+        goodPrice: 95,
+        expectedQueryRe: /Razer Viper V3 Pro/i,
+      },
+      {
+        amzTitle: 'MSI Pro MP161E6 Portable Monitor, 15.6" FHD IPS 1080p, USB Type-C',
+        amzPrice: 94.99,
+        goodEbayTitle: 'MSI PRO MP161E6 15.6" Portable Monitor Brand New Sealed',
+        goodPrice: 70,
+        expectedQueryRe: /MSI.*MP161E6/i,
+      },
+      {
+        amzTitle: "Casio LK-S450 Lighted 61-key Portable Arranger Keyboard Bundle",
+        amzPrice: 489.99,
+        goodEbayTitle: "Casio LK-S450 61-Key Portable Keyboard Good Condition",
+        goodPrice: 280,
+        expectedQueryRe: /Casio.*LK-S450/i,
+      },
+    ];
+
+    for (let i = 0; i < acceptCases.length; i++) {
+      const c = acceptCases[i];
+      const item = db.upsertItem({
+        marketplace: "amazon",
+        region: "CA",
+        externalId: `B0ACC${String(i).padStart(5, "0")}`,
+        bucket: "amazon_saved",
+        url: `https://www.amazon.ca/dp/B0ACC${String(i).padStart(5, "0")}`,
+        title: c.amzTitle,
+        currency: "CAD",
+        listedPrice: c.amzPrice,
+        isPrime: true,
+        freshnessStatus: "extension_sync",
+        snapshotSource: "extension",
+      }).item;
+      const link = db.ensureCrossMarketLink(item.id)!;
+      assert.match(link.query, c.expectedQueryRe);
+      const res = evaluateCrossMarketMatches(
+        item,
+        link,
+        [
+          {
+            itemId: `9000000000${String(i).padStart(2, "0")}`,
+            title: c.goodEbayTitle,
+            conditionLabel: "Open Box",
+            listedPrice: c.goodPrice,
+            shippingCost: 0,
+            listingType: "fixed",
+          },
+        ],
+        settings,
+      );
+      assert.equal(
+        res.matches.length,
+        1,
+        `Expected exact match for "${c.goodEbayTitle}" vs "${c.amzTitle}" (identity="${extractProductIdentity(c.amzTitle).summaryLabel}")`,
+      );
+      assert.ok(res.matches[0].relevanceScore >= 70);
+    }
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseEbaySearchPage stops cleanly at 'Results matching fewer words' divider and skips sponsored cards", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const parsers = require("../extension/lib/parsers.js");
+
+  const makeCard = (id: string, title: string, price: string, sponsored = false) => ({
+    className: "s-card",
+    textContent: `${sponsored ? "Sponsored " : ""}${title} ${price}`,
+    getAttribute: (a: string) => (a === "class" ? "s-card" : null),
+    closest: () => null,
+    querySelector(sel: string) {
+      if (sel.includes("a[href*='/itm/']")) return { getAttribute: () => `https://www.ebay.ca/itm/${id}` };
+      if (sel.includes("title--tag") || sel.includes("sponsored")) {
+        return sponsored ? { textContent: "Sponsored" } : null;
+      }
+      if (sel.includes("title")) return { textContent: title };
+      if (sel.includes("price")) return { textContent: price };
+      return null;
+    },
+    querySelectorAll: () => [],
+  });
+
+  const divider = {
+    className: "srp-river-answer srp-river-answer--REWRITE_START",
+    textContent: "Results matching fewer words",
+    getAttribute: () => "srp-river-answer srp-river-answer--REWRITE_START",
+  };
+
+  const fakeDoc = {
+    querySelector: (sel: string) =>
+      sel.includes("srp-results")
+        ? {
+            children: [
+              makeCard("111111111111", "MSI Pro MP161E6 Portable Monitor", "C $89.99", false),
+              makeCard("222222222222", "Generic Sponsored Monitor", "C $49.99", true),
+              divider,
+              makeCard("333333333333", "Unrelated 15.6 Portable Monitor Fallback", "C $39.99", false),
+            ],
+          }
+        : null,
+    querySelectorAll: () => [],
+  };
+
+  const parsed = parsers.parseEbaySearchPage(
+    fakeDoc,
+    "https://www.ebay.ca/sch/i.html?_nkw=MSI+Pro+MP161E6&vantage_compare=17",
+    "www.ebay.ca",
+  );
+  assert.equal(parsed.listings.length, 1);
+  assert.equal(parsed.listings[0].itemId, "111111111111");
+});
+
+test("migrateCrossMarketStrictV2 purges legacy false positives and resets alert cooldown on reopened DB", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vantage-cm-mig-"));
+  const config = loadConfig({ VANTAGE_DATA_DIR: dir, VANTAGE_DEFAULT_REGION: "CA", VANTAGE_DEFAULT_CURRENCY: "CAD" });
+  const db1 = new VantageDatabase(config);
+  const item = db1.upsertItem({
+    marketplace: "amazon",
+    region: "CA",
+    externalId: "B0MIGRATE1",
+    bucket: "amazon_saved",
+    url: "https://www.amazon.ca/dp/B0MIGRATE1",
+    title: 'MSI Pro MP161E6 Portable Monitor, 15.6" FHD IPS 1080p',
+    currency: "CAD",
+    listedPrice: 94.99,
+    isPrime: true,
+    freshnessStatus: "extension_sync",
+    snapshotSource: "extension",
+  }).item;
+  const link = db1.ensureCrossMarketLink(item.id)!;
+  // Simulate a legacy v0.5.0 false-positive row + cooldown timestamp
+  db1.db
+    .prepare(
+      `INSERT INTO cross_market_matches (
+         link_id, external_id, title, url, listed_price, shipping_cost, import_charges, estimated_tax,
+         all_in_price, currency, is_cross_border, relevance_score, deal_score, deal_tier, reasons_json,
+         status, discovered_at, updated_at
+       ) VALUES (?, '777777777700', '15.6 Portable Monitor Generic', 'https://www.ebay.ca/itm/777777777700', 49.99, 0, 0, 7.49, 57.48, 'CAD', 0, 24, 100, 'steal', '[]', 'active', '2026-12-22T00:00:00.000Z', '2026-12-22T00:00:00.000Z')`,
+    )
+    .run(link.id);
+  db1.markCrossMarketLinkAlerted(link.id, 57.48);
+  db1.deleteSettingRaw("cross_market_strict_v2_migrated");
+  db1.close();
+
+  const db2 = new VantageDatabase(config);
+  try {
+    const after = db2.getCrossMarketComparison(item.id)!;
+    assert.equal(after.matches.length, 0);
+    assert.equal(after.link.lastAlertedAt, null);
+    assert.equal(after.link.lastComparedAt, null);
+    assert.match(after.link.query, /MSI.*MP161E6/i);
+  } finally {
+    db2.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
