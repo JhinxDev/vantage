@@ -1000,7 +1000,17 @@ export function CompareView({
                 {/* Editable Search Query & Filters */}
                 <form onSubmit={handleSaveLink} className="v-subcard flex flex-col gap-3 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold">Parallel Search Query &amp; Filters</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold">Parallel Search Query &amp; Filters</span>
+                      {detail.matchIdentitySummary && (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-xs font-medium"
+                          style={{ background: "var(--bg-surface)", color: "var(--text-secondary)" }}
+                        >
+                          {detail.matchIdentitySummary}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => void handleResetQuery()}

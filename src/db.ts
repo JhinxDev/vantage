@@ -12,6 +12,7 @@ import {
   DEFAULT_CROSS_MARKET_EXCLUDES,
   deriveEbayQueryFromAmazonTitle,
   evaluateCrossMarketMatches,
+  extractProductIdentity,
   type EvaluatedCrossMarketResult,
 } from "./collectors/cross-market.js";
 import type { EvaluatedEbayHuntResult, RawEbaySearchListing } from "./collectors/ebay-hunts.js";
@@ -415,6 +416,74 @@ export class VantageDatabase {
 
     this.sanitizeExistingTrackedItems();
     this.ensureAllAmazonCrossMarketLinks();
+    this.migrateCrossMarketStrictV2();
+  }
+
+  private migrateCrossMarketStrictV2(): void {
+    if (this.getSettingRaw("cross_market_strict_v2_migrated") === "1") return;
+    const links = this.db
+      .prepare("SELECT id, amazon_item_id FROM cross_market_links")
+      .all() as Array<{ id: number; amazon_item_id: number }>;
+
+    const settings = this.getSettings();
+    const now = nowIso();
+
+    for (const row of links) {
+      const item = this.getItemById(row.amazon_item_id);
+      if (!item || item.marketplace !== "amazon") continue;
+
+      const derived = deriveEbayQueryFromAmazonTitle(item.title);
+      this.db
+        .prepare(
+          "UPDATE cross_market_links SET query = ?, exclude_keywords_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .run(
+          derived.query,
+          JSON.stringify(derived.excludeKeywords),
+          now,
+          row.id,
+        );
+
+      const updatedLink = this.getCrossMarketLinkByAmazonId(item.id)!;
+      const storedMatches = this.listCrossMarketMatches(row.id, "all");
+      if (storedMatches.length > 0) {
+        const rawListings: RawEbaySearchListing[] = storedMatches.map((m) => ({
+          itemId: m.externalId,
+          title: m.title,
+          url: m.url,
+          imageUrl: m.imageUrl,
+          conditionLabel: m.conditionLabel,
+          listingType: m.listingType,
+          listedPrice: m.listedPrice,
+          shippingCost: m.shippingCost,
+          importCharges: m.importCharges,
+          isCrossBorder: m.isCrossBorder,
+          sellerLocation: m.sellerLocation,
+          currency: m.currency,
+          isSoldComp: false,
+        }));
+        const strictEval = evaluateCrossMarketMatches(item, updatedLink, rawListings, settings);
+        const keptIds = new Set(strictEval.matches.map((m) => m.externalId));
+
+        for (const sm of storedMatches) {
+          if (!keptIds.has(sm.externalId)) {
+            this.db.prepare("DELETE FROM cross_market_matches WHERE id = ?").run(sm.id);
+          }
+        }
+
+        if (keptIds.size === 0) {
+          this.db
+            .prepare(
+              "UPDATE cross_market_links SET last_alerted_at = NULL, last_alerted_price = NULL, last_compared_at = NULL, updated_at = ? WHERE id = ?",
+            )
+            .run(now, row.id);
+        }
+      }
+
+      this.recalculateCrossMarketLink(item.id);
+    }
+
+    this.setSettingRaw("cross_market_strict_v2_migrated", "1");
   }
 
   private sanitizeExistingTrackedItems(): void {
@@ -2016,6 +2085,7 @@ export class VantageDatabase {
     link: CrossMarketLink;
     amazonBreakdown: ReturnType<typeof computeAmazonAllIn>;
     taxProfile: ReturnType<typeof resolveTaxProfile>;
+    matchIdentitySummary: string;
     matches: CrossMarketMatch[];
     searchUrl: string;
     soldCompsUrl: string;
@@ -2027,6 +2097,7 @@ export class VantageDatabase {
     const settings = this.getSettings();
     const amazonBreakdown = computeAmazonAllIn(item, settings);
     const taxProfile = resolveTaxProfile(settings);
+    const matchIdentitySummary = extractProductIdentity(item.title).summaryLabel;
     const matches = this.listCrossMarketMatches(link.id, "active");
 
     return {
@@ -2038,6 +2109,7 @@ export class VantageDatabase {
       },
       amazonBreakdown,
       taxProfile,
+      matchIdentitySummary,
       matches,
       searchUrl: buildEbayCompareSearchUrl(item.id, link),
       soldCompsUrl: buildEbayCompareSearchUrl(item.id, link, { soldComps: true }),
@@ -2112,6 +2184,17 @@ export class VantageDatabase {
     const link = this.ensureCrossMarketLink(amazonItemId)!;
     const now = nowIso();
     const newSteals: CrossMarketMatch[] = [];
+    const incomingIds = new Set(evaluated.matches.map((m) => m.externalId));
+
+    // Remove stale active matches that did not appear in or failed the new strict scan
+    const existingActive = this.db
+      .prepare("SELECT id, external_id FROM cross_market_matches WHERE link_id = ? AND status = 'active'")
+      .all(link.id) as Array<{ id: number; external_id: string }>;
+    for (const oldRow of existingActive) {
+      if (!incomingIds.has(oldRow.external_id)) {
+        this.db.prepare("DELETE FROM cross_market_matches WHERE id = ?").run(oldRow.id);
+      }
+    }
 
     for (const m of evaluated.matches) {
       const existing = this.db
@@ -2244,8 +2327,12 @@ export class VantageDatabase {
 
     if (activeRows.length === 0) {
       const amazonBreakdown = computeAmazonAllIn(item, settings);
+      const nextWinner: CrossMarketWinner =
+        lastComparedAt && amazonBreakdown.allInPrice !== null ? "amazon" : "pending";
       const verdict = lastComparedAt
-        ? `No matching eBay Canada listings found for "${link.query}".`
+        ? amazonBreakdown.allInPrice !== null
+          ? `No exact eBay Canada match found for "${link.query}". Amazon.ca wins by default.`
+          : `No exact eBay Canada match found for "${link.query}".`
         : null;
       this.db
         .prepare(`
@@ -2254,7 +2341,7 @@ export class VantageDatabase {
             best_ebay_all_in_cad = NULL,
             ebay_median_all_in_cad = NULL,
             normal_reference_all_in_cad = ?,
-            winner = 'pending',
+            winner = ?,
             savings_cad = NULL,
             savings_pct = NULL,
             best_match_score = 0,
@@ -2268,6 +2355,7 @@ export class VantageDatabase {
         .run(
           amazonBreakdown.allInPrice,
           amazonBreakdown.normalReferenceAllIn,
+          nextWinner,
           verdict,
           lastComparedAt,
           now,
@@ -2293,6 +2381,14 @@ export class VantageDatabase {
     }));
 
     const evaluated = evaluateCrossMarketMatches(item, link, rawListings, settings);
+    const keptIds = new Set(evaluated.matches.map((m) => m.externalId));
+
+    // Prune active rows that no longer satisfy the current strict filters/excludes
+    for (const row of activeRows) {
+      if (!keptIds.has(row.externalId)) {
+        this.db.prepare("DELETE FROM cross_market_matches WHERE id = ?").run(row.id);
+      }
+    }
 
     for (const em of evaluated.matches) {
       this.db

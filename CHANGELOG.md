@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-22
+
+### Fixed
+- **Strict Exact-Item Identity Gate (`src/collectors/cross-market.ts`):** Parallel eBay Canada comparisons now enforce mandatory brand, model/SKU (ignoring measurement specs like `35K`, `300mA`, `4K@60Hz`), version (`V3` vs `V2`), product-line (`Viper`, `Pro`, `EasyPress`, `Dockstream`, `RFID`, `Artemis`, `KVM`, `PDU`), and core product-type matching, rejecting conflicting SKUs, defect/missing-part warnings (`no dongle`, `read cond`, `as is`, `untested`), and universal accessory/consumable mismatches (`filter`, `refill`, `vinyl`, `htv`, `air chuck`, `splitter`, `glove`, `after shave`, `remote control`, `air mouse`) with a minimum `70/100` relevance gate.
+- **Sharper Derived Queries & UI Transparency:** Kept `"pro"` out of stop words, stripped spec noise and punctuation collisions, generated tight SKU-first queries (e.g., `Casio LK-S450`, `Honeywell HWC778BC`, `MSI Pro MP161E6`, `Kiprim LD50E`, `Razer Viper V3 Pro SE`), and added a `Strict match:` identity chip inside **Amazon vs eBay**.
+- **eBay Fallback & Sponsored Ad Cutoff (`extension/lib/parsers.js`):** Stopped `parseEbaySearchPage` immediately at eBay's `"Results matching fewer words"` (`srp-river-answer--REWRITE_START`) divider and skipped sponsored cards inside main results.
+- **Out-of-Stock `$0` Amazon Price Fix (`src/tax.ts`):** `computeAmazonAllIn` now requires `> 0` prices so unavailable `$0` items never display bogus shipping-only totals like `$8.04`.
+- **Automatic False-Positive Purge Migration (`src/db.ts`):** Added idempotent `migrateCrossMarketStrictV2` on startup to upgrade existing queries, purge legacy mismatched rows, and clear stale false-positive alert cooldowns.
+
 ## 0.5.0 - 2026-12-22
 
 ### Added

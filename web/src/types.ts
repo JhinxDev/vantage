@@ -268,6 +268,7 @@ export interface CrossMarketComparisonDetail {
   link: CrossMarketLink;
   amazonBreakdown: AmazonAllInBreakdown;
   taxProfile: TaxProfile;
+  matchIdentitySummary?: string;
   matches: CrossMarketMatch[];
   searchUrl: string;
   soldCompsUrl: string;

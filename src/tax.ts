@@ -85,9 +85,9 @@ export function computeAmazonAllIn(
     Number.isFinite(item.couponDiscount) && item.couponDiscount > 0 ? roundMoney(item.couponDiscount) : 0;
 
   let subtotal: number | null = null;
-  if (item.listedPrice !== null && Number.isFinite(item.listedPrice) && item.listedPrice >= 0) {
+  if (item.listedPrice !== null && Number.isFinite(item.listedPrice) && item.listedPrice > 0) {
     subtotal = roundMoney(Math.max(0, item.listedPrice - couponDiscount));
-  } else if (item.effectivePrice !== null && Number.isFinite(item.effectivePrice) && item.effectivePrice >= 0) {
+  } else if (item.effectivePrice !== null && Number.isFinite(item.effectivePrice) && item.effectivePrice > 0) {
     subtotal = roundMoney(item.effectivePrice);
   }
 
