@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.5.2 - 2026-12-22
+
+### Fixed
+- **Variant & Shield Accessory Tightening (`src/collectors/cross-market.ts`):** Rejects `splash shield`, `spill guard`, `guard cover`, `drip tray`, `venus`, conflicting size/tier variants (`mini`, `lite`, `nano`, `micro`, `pocket` when absent from Amazon title), missing `SE` edition on `Cricut EasyPress SE`, and missing `GilletteLabs` sub-brand on `GilletteLabs` items. Re-runs `cross_market_strict_v3_migrated` automatically on startup.
+
 ## 0.5.1 - 2026-12-22
 
 ### Fixed

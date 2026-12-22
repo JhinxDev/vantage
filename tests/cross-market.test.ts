@@ -484,6 +484,24 @@ test("strict identity gate rejects all 12 real-world false positives and keeps e
         badEbayTitle: "Jokab Safety E1T 1,5s Safety Expansion Relay 300mA 10V 3W E1T 847.0358",
         badPrice: 95,
       },
+      {
+        amzTitle: "Cricut EasyPress SE Taupe 9 x 9 Heat Press + EasyPress Mat, 12 x 12",
+        amzPrice: 113.78,
+        badEbayTitle: "Cricut EasyPress Mini Heat Press Machine, Zen Blue Barely used",
+        badPrice: 40,
+      },
+      {
+        amzTitle: "PETLIBRO Upgrade Cat Water Fountain, Dockstream 2 Smart App Monitoring 3L",
+        amzPrice: 109.99,
+        badEbayTitle: "PETLIBRO Splash Shield for 3L Dockstream 2 Cat Water Fountain, Spill Guard Cover",
+        badPrice: 35,
+      },
+      {
+        amzTitle: "Gillette Rapid Foaming Shave Gel for Men by GilletteLabs, 198g",
+        amzPrice: 11.29,
+        badEbayTitle: "Gillette Venus with Olay, Ultra Moisture Shave Gel - 170 g",
+        badPrice: 12,
+      },
     ];
 
     for (let i = 0; i < rejectCases.length; i++) {
@@ -682,7 +700,7 @@ test("migrateCrossMarketStrictV2 purges legacy false positives and resets alert 
     )
     .run(link.id);
   db1.markCrossMarketLinkAlerted(link.id, 57.48);
-  db1.deleteSettingRaw("cross_market_strict_v2_migrated");
+  db1.deleteSettingRaw("cross_market_strict_v3_migrated");
   db1.close();
 
   const db2 = new VantageDatabase(config);

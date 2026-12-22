@@ -420,7 +420,7 @@ export class VantageDatabase {
   }
 
   private migrateCrossMarketStrictV2(): void {
-    if (this.getSettingRaw("cross_market_strict_v2_migrated") === "1") return;
+    if (this.getSettingRaw("cross_market_strict_v3_migrated") === "1") return;
     const links = this.db
       .prepare("SELECT id, amazon_item_id FROM cross_market_links")
       .all() as Array<{ id: number; amazon_item_id: number }>;
@@ -483,7 +483,7 @@ export class VantageDatabase {
       this.recalculateCrossMarketLink(item.id);
     }
 
-    this.setSettingRaw("cross_market_strict_v2_migrated", "1");
+    this.setSettingRaw("cross_market_strict_v3_migrated", "1");
   }
 
   private sanitizeExistingTrackedItems(): void {
