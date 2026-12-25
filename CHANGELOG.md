@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+### Changed
+- **Dependency Updates & README Header:** Updated `typescript` to `7.1.2`, `playwright` to `1.66.1`, and `lucide-react` to `1.94.0`, and brought the README header in line with the public repository standard.
+
 ## 0.5.2 - 2026-12-22
 
 ### Fixed
