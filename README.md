@@ -1,28 +1,34 @@
-<div align="center">
-  <img src="docs/vantage-logo.svg" alt="Vantage" width="84" height="84" />
-  <h1>Vantage</h1>
-  <p><strong>Track real Amazon &amp; eBay steals, not fake MSRP discounts.</strong></p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square" alt="License: MIT" /></a>
-    <a href="https://github.com/JhinxDev/vantage/releases/latest"><img src="https://img.shields.io/github/v/release/JhinxDev/vantage?color=6366f1&style=flat-square" alt="Latest Release" /></a>
-    <img src="https://img.shields.io/badge/Node-24%2B-3b82f6?style=flat-square" alt="Node 24+" />
-    <img src="https://img.shields.io/badge/Extension-Chrome%20%26%20Edge%20MV3-8b5cf6?style=flat-square" alt="Chrome & Edge MV3 Extension" />
-    <img src="https://img.shields.io/badge/MCP-22%20Tools-10b981?style=flat-square" alt="22 MCP Tools" />
-    <a href="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml/badge.svg" alt="Publish container image (GHCR)" /></a>
-  </p>
-  <p>
-    <a href="#quick-start-docker">Quick Start</a> ·
-    <a href="#how-it-works">How It Works</a> ·
-    <a href="#interface-tour">Interface Tour</a> ·
-    <a href="#companion-extension-setup-chrome--edge">Companion Extension</a> ·
-    <a href="#mcp-server-ai-agent-integration">MCP Server</a> ·
-    <a href="#environment-variables">Configuration</a> ·
-    <a href="CHANGELOG.md">Changelog</a>
-  </p>
-</div>
+<p align="center">
+  <img src="docs/vantage-logo.svg" width="88" height="88" alt="Vantage" />
+</p>
 
-**Vantage** (`v0.5.2`, MIT) is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, compare Amazon Cart/Saved items against eBay Canada all-in with taxes and fees, and inspect full-lifetime Amazon price history before you buy.
+<h1 align="center">Vantage</h1>
+
+<p align="center">
+  <strong>Track real Amazon &amp; eBay steals, not fake MSRP discounts.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e11d48?style=flat-square" alt="License: MIT" /></a>
+  <a href="https://github.com/JhinxDev/vantage/releases/latest"><img src="https://img.shields.io/github/v/release/JhinxDev/vantage?color=6366f1&style=flat-square" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Node-24%2B-3b82f6?style=flat-square" alt="Node 24+" />
+  <img src="https://img.shields.io/badge/Extension-Chrome%20%26%20Edge%20MV3-8b5cf6?style=flat-square" alt="Chrome & Edge MV3 Extension" />
+  <img src="https://img.shields.io/badge/MCP-22%20Tools-10b981?style=flat-square" alt="22 MCP Tools" />
+  <a href="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml/badge.svg" alt="Publish container image (GHCR)" /></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start-docker">Quick Start</a> ·
+  <a href="#how-it-works">How It Works</a> ·
+  <a href="#interface-tour">Interface Tour</a> ·
+  <a href="#companion-extension-setup-chrome--edge">Companion Extension</a> ·
+  <a href="#mcp-server-ai-agent-integration">MCP Server</a> ·
+  <a href="#environment-variables">Configuration</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+**Vantage** is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, compare Amazon Cart/Saved items against eBay Canada all-in with taxes and fees, and inspect full-lifetime Amazon price history before you buy. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/vantage/issues).
 
 <div align="center">
   <img src="docs/screenshots/overview.png" alt="Vantage Overview showing tracked items, active steals, and 14-day cart value history" width="960" />
