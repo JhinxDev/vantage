@@ -59,8 +59,10 @@ function isAmazonList(bucket: ItemBucket): boolean {
 export function upsertItem(ctx: DbContext, input: UpsertTrackedItemInput): { item: TrackedItem; created: boolean } {
   return ctx.transaction(() => {
     // The eBay watchlist is one list on every eBay site. Opened abroad it confirms the item of
-    // the home site, whose price is in another currency and is therefore left alone.
-    const home = input.bucket === "ebay_watchlist" ? getSettings(ctx).defaultRegion : input.region;
+    // the home site, whose price is in another currency and is therefore left alone. A price
+    // check is about one site only and stays with its own item.
+    const isWatchlistRow = input.bucket === "ebay_watchlist" && input.snapshotSource === "extension";
+    const home = isWatchlistRow ? getSettings(ctx).defaultRegion : input.region;
     const atHome = home === input.region ? null : getItemByExternal(ctx, input.marketplace, home, input.externalId);
     if (atHome) {
       const seen = { ...input, url: atHome.url, listedPrice: null };

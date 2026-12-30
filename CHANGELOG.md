@@ -31,11 +31,11 @@ A rework of the whole app: a new interface, a server that checks every item in t
 - Syncing no longer waits on a price history site that refuses the server. It is asked again after six hours.
 - An alert no longer goes out for a price that is more than three days old.
 - "Stay quiet" on an item now also holds back its eBay alerts, and so does buying or archiving it.
-- Quiet hours now hold back every kind of alert, and one that was held is sent afterwards if the deal is still there. The same goes for an alert Discord was too busy to take.
+- Quiet hours now hold back every kind of alert, and one that was held is sent afterwards if the deal is still there. The same goes for an alert that Discord was too busy to take or that could not reach it.
 - One deal is announced once, also when it is in the cart and in Saved for later.
 - An item you archive stays archived while it is still in your cart. Taking it out and adding it again brings it back.
 - Your eBay watchlist opened on another eBay site no longer doubles or archives items.
-- Pasting a link you already track no longer changes its stock or its Prime mark, and an item you track by hand is not archived because it left your cart.
+- Pasting a link you already track no longer changes its stock or its Prime mark, and an item you track again after it left your cart is no longer archived at the next sync.
 - All alerts of an item are shown, and a repeated held-back alert is counted instead of listed again.
 
 ### Security

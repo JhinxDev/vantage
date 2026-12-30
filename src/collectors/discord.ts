@@ -18,6 +18,8 @@ export function isValidDiscordWebhookUrl(url: string | null | undefined): boolea
 export interface DiscordSendResult {
   ok: boolean;
   statusCode?: number;
+  /** Discord was busy or could not be reached, so the same message is worth another try. */
+  temporary?: boolean;
   error?: string;
 }
 
@@ -157,9 +159,10 @@ async function postWebhook(
       return { ok: true, statusCode: res.status };
     }
     const text = await res.text().catch(() => "");
-    return { ok: false, statusCode: res.status, error: text.slice(0, 200) || `HTTP ${res.status}` };
+    const temporary = res.status === 429 || res.status >= 500;
+    return { ok: false, statusCode: res.status, temporary, error: text.slice(0, 200) || `HTTP ${res.status}` };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, temporary: true, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -170,11 +173,6 @@ export async function sendDiscordDealAlert(
   fetchImpl: FetchLike = fetch,
 ): Promise<DiscordSendResult> {
   return postWebhook(webhookUrl, buildItemDealEmbed(item, triggerReason), fetchImpl);
-}
-
-/** Discord limits how many messages come at once. Such an alert is worth another try. */
-export function isDiscordBusy(res: { ok: boolean; statusCode?: number }): boolean {
-  return !res.ok && res.statusCode !== undefined && (res.statusCode === 429 || res.statusCode >= 500);
 }
 
 export async function sendDiscordRadarAlert(

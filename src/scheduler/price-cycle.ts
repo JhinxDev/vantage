@@ -119,7 +119,11 @@ export async function runPriceCycle(host: PriceCycleHost, job: JobState, delayMs
     if (host.stopped()) break;
     if (!tally.mayAsk(item.marketplace)) {
       tally.skipped += 1;
-      if (await host.sendHeldAlert(item)) tally.alertsSent += 1;
+      try {
+        if (await host.sendHeldAlert(item)) tally.alertsSent += 1;
+      } catch (error) {
+        console.error(`[vantage] held alert of item ${item.id} failed`, error);
+      }
       continue;
     }
     if (!first && delayMs > 0) {

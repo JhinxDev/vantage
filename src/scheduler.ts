@@ -8,7 +8,6 @@ import {
   type FetchLike,
 } from "./collectors/amazon.js";
 import {
-  isDiscordBusy,
   sendDiscordCrossMarketAlert,
   sendDiscordDealAlert,
   sendDiscordEbayHuntAlert,
@@ -548,8 +547,8 @@ export class VantageScheduler {
       currency: item.currency,
       dealScore: scoreResult.score,
       triggerReason: decision.triggerSummary,
-      status: isDiscordBusy(res) ? "suppressed" : "failed",
-      detail: isDiscordBusy(res) ? HELD_BY_DISCORD : (res.error ?? "Discord webhook failed"),
+      status: res.temporary ? "suppressed" : "failed",
+      detail: res.temporary ? HELD_BY_DISCORD : (res.error ?? "Discord webhook failed"),
     });
     return false;
   }
@@ -827,10 +826,10 @@ export class VantageScheduler {
         currency: res.deal.currency,
         dealScore: res.deal.dealScore,
         triggerReason: `Radar Rule: ${m.rule.name}`,
-        status: sendRes.ok ? "sent" : isDiscordBusy(sendRes) ? "suppressed" : "failed",
+        status: sendRes.ok ? "sent" : sendRes.temporary ? "suppressed" : "failed",
         detail: sendRes.ok
           ? `Delivered (HTTP ${sendRes.statusCode ?? 204})`
-          : isDiscordBusy(sendRes)
+          : sendRes.temporary
             ? HELD_BY_DISCORD
             : (sendRes.error ?? "Discord webhook failed"),
       });

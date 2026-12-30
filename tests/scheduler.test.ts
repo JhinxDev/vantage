@@ -38,7 +38,10 @@ function setup(t: TestContext) {
       state.historyAsked += 1;
       return new Response("", { status: state.history });
     }
-    if (url.includes("discord.com")) return new Response(null, { status: state.discord });
+    if (url.includes("discord.com")) {
+      if (state.discord === 0) throw new TypeError("fetch failed");
+      return new Response(null, { status: state.discord });
+    }
 
     const shop = url.includes("ebay") ? "ebay" : "amazon";
     const id = url.split("/").pop()!;
@@ -331,6 +334,30 @@ test("quiet hours hold every alert back and send it afterwards", async (t) => {
   assert.equal(sent(), 2);
 });
 
+test("a price check stays with the item of its own eBay site", async (t) => {
+  const { db, scheduler, state } = setup(t);
+  const watch = (region: "CA" | "US", bucket: "ebay_watchlist" | "manual", listedPrice: number) =>
+    db.upsertItem({
+      marketplace: "ebay",
+      region,
+      externalId: "406000000001",
+      bucket,
+      url: `https://www.ebay.${region === "CA" ? "ca" : "com"}/itm/406000000001`,
+      title: "Sample Rug",
+      currency: region === "CA" ? "CAD" : "USD",
+      listedPrice,
+      freshnessStatus: "extension_sync",
+      snapshotSource: "extension",
+    }).item;
+  const abroad = watch("US", "ebay_watchlist", 72);
+  const home = watch("CA", "manual", 79);
+
+  state.price = "40.00";
+  assert.equal((await scheduler.refreshSingleItem(abroad.id)).status, "ok");
+  assert.equal(db.getItemById(abroad.id)!.effectivePrice, 40);
+  assert.deepEqual([db.getItemById(home.id)!.effectivePrice, db.getItemById(home.id)!.bucket], [79, "manual"]);
+});
+
 test("held alerts go out in one check, also for items it does not reach", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T12:00:00Z") });
   const { db, scheduler, state, add } = setup(t);
@@ -349,15 +376,17 @@ test("held alerts go out in one check, also for items it does not reach", async 
   assert.equal((await scheduler.startPriceRefresh("manual").finished).alertsSent, 0);
 });
 
-test("an alert Discord was too busy for is sent the next time", async (t) => {
+test("an alert Discord did not take is sent the next time", async (t) => {
   const { db, scheduler, state, add } = setup(t);
   db.updateSettings({ discordWebhookUrl: WEBHOOK });
   db.createRadarRule({ name: "Widgets", keywords: ["widget"], sources: ["rfd"] });
   state.rss = "<rss><channel><item><title>Shop: Sample Widget $20</title><link>https://forums.redflagdeals.com/sample-widget-1/</link></item></channel></rss>";
   const item = db.patchItem(add("amazon", "AMAZON0001", 40).id, { targetPrice: 50 })!;
 
-  state.discord = 429;
-  assert.equal((await scheduler.runRadarScan()).alertsSent, 0);
+  for (const status of [429, 0]) {
+    state.discord = status;
+    assert.equal((await scheduler.runRadarScan()).alertsSent, 0);
+  }
   assert.equal(await scheduler.evaluateAndNotifyItem(item), false);
   state.discord = 204;
   state.amazon = "refuse";

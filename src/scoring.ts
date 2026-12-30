@@ -441,7 +441,7 @@ export const EBAY_DEAL_TRIGGER = "Parallel eBay Canada Deal";
 
 const SENT_LATER = "Sent afterwards if the deal is still there.";
 export const HELD_BY_QUIET_HOURS = `Quiet hours. ${SENT_LATER}`;
-export const HELD_BY_DISCORD = `Discord was busy. ${SENT_LATER}`;
+export const HELD_BY_DISCORD = `Discord did not take it. ${SENT_LATER}`;
 
 /** Version 0.5.2 wrote the hours into the line, so only its start is compared. */
 export function isHeldReason(detail: string | null): boolean {
