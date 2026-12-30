@@ -65,8 +65,9 @@ export function parseCamelHtml(html: string): CamelBaselineResult {
   const lowestMatch = text.match(/Lowest(?:\s+Price)?[^0-9$£€]*(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d[\d,.]*)/i);
   const avgMatch = text.match(/(?:90[- ]Day\s+)?Average(?:\s+Price)?[^0-9$£€]*(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d[\d,.]*)/i);
 
-  const camelAtlPrice = lowestMatch ? parsePriceText(lowestMatch[1]) : null;
-  const camelAvg90d = avgMatch ? parsePriceText(avgMatch[1]) : null;
+  // Zero is no price.
+  const camelAtlPrice = (lowestMatch && parsePriceText(lowestMatch[1])) || null;
+  const camelAvg90d = (avgMatch && parsePriceText(avgMatch[1])) || null;
 
   return {
     ok: camelAtlPrice !== null || camelAvg90d !== null,
@@ -250,6 +251,7 @@ export function parseAmazonProductHtml(html: string): AmazonProductCheckResult {
     }
     if (listedPrice !== null && listedPrice > 0) break;
   }
+  listedPrice ||= null;
 
   const availMatch = html.match(/id=["'](?:availability|outOfStock)["'][^>]*>/i);
   let availabilityText = "";
@@ -332,7 +334,7 @@ export async function fetchAmazonProduct(
       headers: DEFAULT_HEADERS,
       signal: AbortSignal.timeout(12000),
     });
-    if (res.status === 429 || res.status === 503) {
+    if (res.status === 403 || res.status === 429 || res.status === 503) {
       return {
         status: "throttled",
         title: null,

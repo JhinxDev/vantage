@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  fetchAmazonProduct,
   parseAmazonProductHtml,
   parseAmazonUrl,
   parseCamelHtml,
 } from "../src/collectors/amazon.js";
-import { parseEbayItemHtml, parseEbayUrl } from "../src/collectors/ebay.js";
+import { buildItemDealEmbed } from "../src/collectors/discord.js";
+import { fetchEbayItem, parseEbayItemHtml, parseEbayUrl } from "../src/collectors/ebay.js";
 import { evaluateEbayHuntListings } from "../src/collectors/ebay-hunts.js";
 import { buildKeepaChartUrl } from "../src/collectors/keepa.js";
 import {
   matchRadarRules,
   parseCamelTopDropsRss,
   parseRedFlagDealsRss,
+  readCamelTopDropsFeed,
+  readRedFlagDealsFeed,
 } from "../src/collectors/radar.js";
-import type { RadarRule } from "../src/types.js";
+import { loadConfig } from "../src/config.js";
+import type { RadarRule, TrackedItem } from "../src/types.js";
 
 test("parseAmazonUrl and parseEbayUrl normalize canonical regional URLs", () => {
   const amz = parseAmazonUrl("https://www.amazon.ca/Logitech-Mouse/dp/B09JQMJHXY?ref=sr_1_1");
@@ -243,4 +248,75 @@ test("buildKeepaChartUrl and evaluateEbayHuntListings compute Canada median, jun
   assert.equal(steal80Listing.dealScore, 80);
   assert.equal(steal80Listing.dealTier, "steal");
   assert.equal(steal80Eval.stealCount, 1);
+});
+
+test("a price of zero is read as no price by every parser", () => {
+  const amazon = parseAmazonProductHtml(
+    '<span id="productTitle">Sample Widget</span><span class="apexPriceToPay"><span class="a-offscreen">$0.00</span></span>',
+  );
+  assert.equal(amazon.status, "ok");
+  assert.equal(amazon.listedPrice, null);
+
+  const product = { "@type": "Product", name: "Sample Gadget", offers: { price: "0.00" } };
+  assert.equal(
+    parseEbayItemHtml(`<script type="application/ld+json">${JSON.stringify(product)}</script>`).listedPrice,
+    null,
+  );
+
+  const camel = parseCamelHtml("<table><tr><td>Lowest Price</td><td>$0.00</td></tr></table>");
+  assert.equal(camel.ok, false);
+  assert.equal(camel.camelAtlPrice, null);
+
+  const [deal] = parseRedFlagDealsRss(
+    "<rss><item><title>[Shop] Sample offer $0 today</title><link>https://deals.example.com/1</link></item></rss>",
+  );
+  assert.equal(deal.price, null);
+});
+
+test("a 403 counts as a refusal, a server error does not", async () => {
+  const answer = (status: number) => (async () => new Response("", { status })) as typeof fetch;
+  assert.equal((await fetchAmazonProduct("B000000000", "CA", answer(403))).status, "throttled");
+  assert.equal((await fetchEbayItem("111111111111", "CA", answer(403))).status, "throttled");
+  assert.equal((await fetchAmazonProduct("B000000000", "CA", answer(500))).status, "error");
+  assert.equal((await readCamelTopDropsFeed("CA", answer(403))).outcome, "blocked");
+  assert.equal((await readRedFlagDealsFeed("CAD", answer(500))).outcome, "failed");
+});
+
+test("a Discord alert names an all-time low only when an outside source knows it", () => {
+  const item = {
+    title: "Sample Widget",
+    url: "https://deals.example.com/1",
+    marketplace: "amazon",
+    region: "CA",
+    bucket: "manual",
+    currency: "CAD",
+    effectivePrice: 40,
+    listedPrice: 40,
+    couponDiscount: 0,
+    shippingCost: 0,
+    dealScore: 80,
+    dealTier: "steal",
+    imageUrl: null,
+    median90d: 50,
+    camelAvg90d: null,
+    camelAtlPrice: null,
+    lowestObserved: 40,
+    trackingDays: 12,
+    priceChangeCount: 1,
+  } as unknown as TrackedItem;
+
+  const own = JSON.stringify(buildItemDealEmbed(item, "Below target"));
+  assert.ok(!/all-time/i.test(own));
+  assert.match(own, /Lowest seen in 12 days: CAD 40\.00/);
+  assert.match(own, /Usual price \(12 days\): CAD 50\.00/);
+
+  const outside = JSON.stringify(buildItemDealEmbed({ ...item, camelAtlPrice: 38 }, "Below target"));
+  assert.match(outside, /All-time low: CAD 38\.00/);
+});
+
+test("log retention is read from the environment", () => {
+  assert.equal(loadConfig({}).logRetentionDays, 365);
+  assert.equal(loadConfig({ VANTAGE_LOG_RETENTION_DAYS: "0" }).logRetentionDays, 0);
+  assert.equal(loadConfig({ VANTAGE_LOG_RETENTION_DAYS: "30" }).logRetentionDays, 30);
+  assert.equal(loadConfig({ VANTAGE_LOG_RETENTION_DAYS: "-1" }).logRetentionDays, 365);
 });

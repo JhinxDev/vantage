@@ -68,9 +68,18 @@ export function buildItemDealEmbed(item: TrackedItem, triggerReason: string) {
 
   const baselineParts: string[] = [];
   const median = item.median90d ?? item.camelAvg90d;
-  const atl = item.camelAtlPrice ?? item.lowestObserved;
-  if (median !== null) baselineParts.push(`90d Median: ${formatMoney(median, item.currency)}`);
-  if (atl !== null) baselineParts.push(`All-Time Low: ${formatMoney(atl, item.currency)}`);
+  const shortHistory = item.camelAvg90d === null && item.trackingDays < 60;
+  if (median !== null) {
+    const label = shortHistory ? `Usual price (${Math.max(1, item.trackingDays)} days)` : "Usual price";
+    baselineParts.push(`${label}: ${formatMoney(median, item.currency)}`);
+  }
+  // Only an outside source knows the all-time low. Our own readings only cover the days we watched.
+  if (item.camelAtlPrice !== null) {
+    baselineParts.push(`All-time low: ${formatMoney(item.camelAtlPrice, item.currency)}`);
+  } else if (item.lowestObserved !== null && item.priceChangeCount > 0) {
+    const days = Math.max(1, item.trackingDays);
+    baselineParts.push(`Lowest seen in ${days} days: ${formatMoney(item.lowestObserved, item.currency)}`);
+  }
   if (baselineParts.length > 0) {
     fields.push({ name: "Historical Baseline", value: baselineParts.join(" · "), inline: false });
   }

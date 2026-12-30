@@ -4,6 +4,7 @@ import {
   computeEffectivePrice,
   computeHistoricalStats,
   evaluateAlertDecision,
+  isDealHidden,
   isWithinQuietHours,
   parseCouponText,
   parsePriceText,
@@ -179,7 +180,7 @@ test("day-1 items without external baseline stay unknown instead of mediocre, un
   });
   assert.equal(day1Unknown.tier, "unknown");
   assert.equal(day1Unknown.effectiveMedian90d, null);
-  assert.match(day1Unknown.reasons[0] ?? "", /Building price history baseline/i);
+  assert.match(day1Unknown.reasons[0] ?? "", /Building price history/i);
 
   const day1TargetHit = scoreItemDeal({
     effectivePrice: 39.99,
@@ -227,11 +228,10 @@ test("strict steal alerts require Deal Score 80/100+ (or explicit target price h
     couponDiscount: 0,
     targetPrice: null,
     inStock: true,
-    camelAtlPrice: null,
+    camelAtlPrice: 85.99,
     camelAvg90d: null,
     median90d: 85.99,
     lowestObserved: 85.99,
-    priorLowestObserved: 85.99,
     observedDays: 3,
   });
   assert.equal(shallowAtl.isNewAtl, true);
@@ -250,11 +250,10 @@ test("strict steal alerts require Deal Score 80/100+ (or explicit target price h
     couponDiscount: 0,
     targetPrice: null,
     inStock: true,
-    camelAtlPrice: null,
+    camelAtlPrice: 219.99,
     camelAvg90d: null,
     median90d: 219.99,
     lowestObserved: 219.99,
-    priorLowestObserved: 219.99,
     observedDays: 3,
   });
   assert.equal(moderateDrop.isNewAtl, true);
@@ -282,7 +281,6 @@ test("strict steal alerts require Deal Score 80/100+ (or explicit target price h
     camelAvg90d: 104.49,
     median90d: 104.49,
     lowestObserved: 73.14,
-    priorLowestObserved: 73.14,
     observedDays: 3,
   });
   assert.ok(genuineSteal.score >= 80);
@@ -292,4 +290,115 @@ test("strict steal alerts require Deal Score 80/100+ (or explicit target price h
       .shouldSend,
     true,
   );
+});
+
+const ownData = {
+  effectivePrice: 179.54,
+  listedPrice: 179.54,
+  couponDiscount: 0,
+  targetPrice: null,
+  inStock: true,
+  camelAtlPrice: null,
+  camelAvg90d: null,
+  median90d: 219.99,
+  lowestObserved: 219.99,
+  observedDays: 3,
+  priceChangeCount: 1,
+};
+
+test("our own readings are never called all-time and count in full only after 60 days", () => {
+  const month = scoreItemDeal({ ...ownData, trackingDays: 30, knownDays: 31 });
+  assert.deepEqual(month.reasons, ["Lowest price in 30 days of tracking", "18% below its usual price (30 days)"]);
+  assert.equal(month.score, 23 + 24);
+  assert.equal(month.isNewAtl, false);
+  assert.equal(month.effectiveAtl, null);
+
+  const long = scoreItemDeal({ ...ownData, trackingDays: 90, knownDays: 90 });
+  assert.equal(long.score, 69);
+  assert.equal(long.tier, "strong");
+  assert.equal(long.reasons[1], "18% below its usual price");
+
+  const week = scoreItemDeal({ ...ownData, trackingDays: 10, knownDays: 11 });
+  assert.equal(week.score, 15 + 24);
+
+  const tooShort = scoreItemDeal({ ...ownData, trackingDays: 3, knownDays: 4 });
+  assert.equal(tooShort.score, 24);
+  assert.ok(!tooShort.reasons.some((r) => /lowest/i.test(r)));
+
+  const matches = scoreItemDeal({ ...ownData, lowestObserved: 179.54, trackingDays: 60, knownDays: 61 });
+  assert.equal(matches.reasons[0], "Matches the lowest price in 60 days of tracking");
+  const near = scoreItemDeal({ ...ownData, lowestObserved: 175, trackingDays: 60, knownDays: 61 });
+  assert.equal(near.reasons[0], "Within 2.6% of the lowest price in 60 days");
+});
+
+test("a price that never moved earns no low-price points", () => {
+  const still = {
+    ...ownData,
+    effectivePrice: 50,
+    listedPrice: 50,
+    median90d: 50,
+    lowestObserved: 50,
+    priceChangeCount: 0,
+  };
+  const young = scoreItemDeal({ ...still, trackingDays: 3, knownDays: 4 });
+  assert.equal(young.score, 0);
+  assert.equal(young.tier, "unknown");
+  assert.deepEqual(young.reasons, ["Building price history"]);
+
+  const older = scoreItemDeal({ ...still, trackingDays: 12, knownDays: 13 });
+  assert.equal(older.score, 0);
+  assert.equal(older.tier, "mediocre");
+  assert.deepEqual(older.reasons, ["Price has not moved in 12 days of tracking"]);
+});
+
+test("the usual price comes from one value per day, however often it was read", () => {
+  const nowMs = Date.parse("2026-12-16T12:00:00Z");
+  const busyDay = Array.from({ length: 30 }, (_, i) => ({
+    effectivePrice: 40,
+    recordedAt: `2026-12-16T00:${String(i).padStart(2, "0")}:00Z`,
+  }));
+  const stats = computeHistoricalStats([{ effectivePrice: 100, recordedAt: "2026-11-17T12:00:00Z" }, ...busyDay], nowMs);
+  assert.equal(stats.median90d, 100);
+  assert.equal(stats.knownDays, 30);
+  assert.equal(stats.observedDays, 2);
+
+  const older = computeHistoricalStats([{ effectivePrice: 80, recordedAt: "2026-01-01T12:00:00Z" }], nowMs);
+  assert.equal(older.median90d, 80);
+  assert.equal(older.knownDays, 90);
+  assert.equal(older.observedDays, 0);
+});
+
+test("zero is never a price", () => {
+  assert.equal(computeEffectivePrice(0), null);
+  assert.equal(computeEffectivePrice(-5), null);
+  assert.equal(computeEffectivePrice(10, 10), null);
+});
+
+test("a hidden deal stays hidden until the price drops below the hidden one", () => {
+  const hidden = { snoozedUntil: null, dismissedDealAt: "2026-12-01T00:00:00Z", dismissedDealPrice: 100 };
+  assert.equal(isDealHidden({ ...hidden, effectivePrice: 100 }), true);
+  assert.equal(isDealHidden({ ...hidden, effectivePrice: 120 }), true);
+  assert.equal(isDealHidden({ ...hidden, effectivePrice: 99.99 }), true);
+  assert.equal(isDealHidden({ ...hidden, effectivePrice: 99.98 }), false);
+
+  const score = scoreItemDeal({ ...ownData, effectivePrice: 100, targetPrice: 110, trackingDays: 90 });
+  const settings = {
+    defaultSensitivity: "strict" as const,
+    cooldownHours: 168,
+    quietHoursEnabled: false,
+    quietHoursStart: "23:00",
+    quietHoursEnd: "07:30",
+  };
+  const item = {
+    status: "active" as const,
+    inStock: true,
+    sensitivity: null,
+    lastAlertedAt: null,
+    lastAlertedPrice: null,
+    ...hidden,
+  };
+  const held = evaluateAlertDecision({ ...item, effectivePrice: 100 }, score, settings);
+  assert.equal(held.shouldSend, false);
+  assert.equal(held.reason, "Hidden by you until the price drops below 100.00");
+  assert.equal(evaluateAlertDecision({ ...item, effectivePrice: 90 }, score, settings).shouldSend, true);
 });

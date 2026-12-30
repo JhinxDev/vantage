@@ -55,6 +55,17 @@ export interface VantageConfig {
   ebayClientSecret?: string;
 }
 
+/** How recent the last confirmed price is: fresh within 24 h, aging within 72 h, stale after that. */
+export type PriceStatus = "fresh" | "aging" | "stale" | "none";
+
+/** One step of an item's price line. Only changes are kept, plus the newest reading. */
+export interface TrendPoint {
+  /** ISO time of the reading. */
+  t: string;
+  /** Effective price at that time. */
+  p: number;
+}
+
 export interface TrackedItem {
   id: number;
   marketplace: Marketplace;
@@ -93,6 +104,24 @@ export interface TrackedItem {
   lastAlertedPrice: number | null;
   snoozedUntil: string | null;
   dismissedDealAt: string | null;
+  /** Effective price at the moment the deal was hidden. The deal shows again once the price is lower. */
+  dismissedDealPrice: number | null;
+  /** True while the deal is snoozed or hidden and has not dropped further. */
+  dealHidden: boolean;
+  /** When a real price was last confirmed. A blocked or failed check never moves this. */
+  lastPriceAt: string | null;
+  priceStatus: PriceStatus;
+  /** Checks in a row that ended without a price. */
+  checkFailures: number;
+  /** Whole days since the first recorded price. */
+  trackingDays: number;
+  /** How often the effective price has changed since tracking began. */
+  priceChangeCount: number;
+  /** Effective price before the most recent change, and when that change was seen. */
+  previousPrice: number | null;
+  priceChangedAt: string | null;
+  /** Present only when the caller asks for it (`include=trend`). Oldest first, last 90 days. */
+  trend?: TrendPoint[];
   status: ItemStatus;
   createdAt: string;
   updatedAt: string;
@@ -171,6 +200,9 @@ export interface AlertLog {
   triggerReason: string;
   status: "sent" | "suppressed" | "failed";
   detail: string | null;
+  /** How many times in a row the same alert was held back. 1 for a single entry. */
+  repeatCount: number;
+  lastSeenAt: string;
   createdAt: string;
 }
 
@@ -355,4 +387,117 @@ export interface AlertDecision {
   status: "sent" | "suppressed";
   reason: string;
   triggerSummary: string;
+}
+
+export interface TaxFeeSummary {
+  taxProvince: CanadianProvinceCode;
+  customTaxRatePct: number | null;
+  effectiveTaxRatePct: number;
+  taxLabel: string;
+  applyTaxOnEbay: boolean;
+  ebayImportFeePct: number;
+  amazonNonPrimeShipping: number;
+}
+
+export interface CrossMarketComparisonDetail {
+  amazonItem: TrackedItem;
+  link: CrossMarketLink;
+  amazonBreakdown: AmazonAllInBreakdown;
+  taxProfile: TaxProfile;
+  matchIdentitySummary?: string;
+  matches: CrossMarketMatch[];
+  searchUrl: string;
+  soldCompsUrl: string;
+}
+
+/** Answer of `GET /api/items/:id`. */
+export interface ItemDetail {
+  item: TrackedItem;
+  /** Oldest first, never more than the newest 1000 readings. */
+  snapshots: PriceSnapshot[];
+  /** Alerts of this item only, newest first. */
+  alerts: AlertLog[];
+  /** Best eBay match for an Amazon item, or null when it has no comparison. */
+  comparison: CrossMarketComparisonSummary | null;
+}
+
+/** Long work runs in the background. One state per kind, kept until the next run replaces it. */
+export type JobKind = "price_refresh" | "comparison_scan" | "radar_scan";
+
+export interface JobState {
+  kind: JobKind;
+  status: "running" | "done" | "error";
+  trigger: "schedule" | "manual";
+  startedAt: string;
+  finishedAt: string | null;
+  /** Units of work: items for price and comparison runs, feeds for a radar run. */
+  total: number;
+  done: number;
+  /** Units that ended with a usable result. */
+  updated: number;
+  /** Units the shop refused to answer. */
+  blocked: number;
+  failed: number;
+  alertsSent: number;
+  /** Plain sentence for people, for example "8 of 11 prices confirmed, Amazon refused 3". */
+  message: string;
+}
+
+/** How far the prices on screen can be trusted. */
+export interface CatalogFreshness {
+  fresh: number;
+  aging: number;
+  stale: number;
+  none: number;
+  newestPriceAt: string | null;
+  oldestPriceAt: string | null;
+  /** Last background or manual check, whether or not it got a price. */
+  lastAttemptAt: string | null;
+  lastAttemptStatus: "ok" | "partial" | "blocked" | "error" | null;
+  nextCheckAt: string | null;
+  /** Shops that currently refuse the server, for example ["amazon"]. */
+  blockedMarketplaces: Marketplace[];
+}
+
+export interface ExtensionStatus {
+  lastSyncAt: string | null;
+  /** Version the browser reported with its last call. Null for extensions older than 0.6.0. */
+  version: string | null;
+  /** Version this server ships. */
+  latestVersion: string;
+  updateAvailable: boolean;
+}
+
+/** Answer of `GET /api/overview`. */
+export interface OverviewData {
+  counts: {
+    active: number;
+    amazonCart: number;
+    amazonSaved: number;
+    ebayWatchlist: number;
+    manual: number;
+    steals: number;
+    strong: number;
+    radarNew: number;
+    crossMarketLinked: number;
+    crossMarketEbayDeals: number;
+    crossMarketEbaySteals: number;
+  };
+  cartTotals: {
+    currentEffectiveTotal: number;
+    baselineMedianTotal: number;
+    potentialSavings: number;
+    currency: string;
+  };
+  stealsRightNow: TrackedItem[];
+  crossMarketSteals: CrossMarketComparisonSummary[];
+  /** Strong deals that are not steals and not hidden. */
+  notableDrops: TrackedItem[];
+  /** One point per day, last 30 days. */
+  cartValueSeries: Array<{ date: string; total: number; itemCount: number }>;
+  freshness: CatalogFreshness;
+  extension: ExtensionStatus;
+  /** Last run that really changed or confirmed something. */
+  lastSyncAt: string | null;
+  recentAlertsCount: number;
 }

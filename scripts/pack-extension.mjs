@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
@@ -24,6 +24,11 @@ export function crc32(buffer) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+// Only what a browser loads. Notes, tests, maps and desktop leftovers stay out of the zip.
+function shouldShip(name) {
+  return !name.startsWith(".") && /\.(?:js|json|html|css|png)$/i.test(name) && !/\.(?:test|spec)\./i.test(name);
+}
+
 function collectFiles(rootDir, currentDir = rootDir) {
   const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
@@ -33,7 +38,7 @@ function collectFiles(rootDir, currentDir = rootDir) {
     const fullPath = resolve(currentDir, entry.name);
     if (entry.isDirectory()) {
       files.push(...collectFiles(rootDir, fullPath));
-    } else if (entry.isFile()) {
+    } else if (entry.isFile() && shouldShip(entry.name)) {
       files.push({
         fullPath,
         relPath: relative(rootDir, fullPath).replace(/\\/g, "/"),
@@ -126,10 +131,42 @@ export function createZipBuffer(entries) {
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
+/** Every file the manifest, the popup and the service worker load by name. */
+export function referencedFiles(extDir) {
+  const read = (name) => readFileSync(resolve(extDir, name), "utf8");
+  const manifest = JSON.parse(read("manifest.json"));
+  const popup = manifest.action?.default_popup;
+  const worker = manifest.background?.service_worker;
+  const names = [
+    "manifest.json",
+    popup,
+    worker,
+    ...Object.values(manifest.icons ?? {}),
+    ...Object.values(manifest.action?.default_icon ?? {}),
+    ...(manifest.content_scripts ?? []).flatMap((entry) => [...(entry.js ?? []), ...(entry.css ?? [])]),
+  ];
+  if (popup && existsSync(resolve(extDir, popup))) {
+    for (const match of read(popup).matchAll(/<(?:script|link|img)\b[^>]*?\b(?:src|href)="([^"]+)"/g)) {
+      names.push(match[1]);
+    }
+  }
+  if (worker && existsSync(resolve(extDir, worker))) {
+    for (const call of read(worker).matchAll(/importScripts\(([^)]*)\)/g)) {
+      names.push(...[...call[1].matchAll(/["']([^"']+)["']/g)].map((match) => match[1]));
+    }
+  }
+  return [...new Set(names.filter(Boolean))].sort();
+}
+
 export function packExtension(repoRoot) {
   const extDir = resolve(repoRoot, "extension");
   const outFile = resolve(repoRoot, "dist", "extension", "vantage-extension.zip");
   const files = collectFiles(extDir);
+  const packed = new Set(files.map((file) => file.relPath));
+  const missing = referencedFiles(extDir).filter((name) => !packed.has(name));
+  if (missing.length > 0) {
+    throw new Error(`The extension refers to files that would not be packed: ${missing.join(", ")}`);
+  }
   const zipEntries = files.map((file) => ({
     name: file.relPath,
     data: readFileSync(file.fullPath),

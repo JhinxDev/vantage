@@ -57,7 +57,7 @@ export function parseRedFlagDealsRss(xml: string, currency = "CAD"): RadarCandid
 
     // Extract price from title or description
     const priceMatch = `${title} ${desc}`.match(/(?:CA\$|CDN\$|\$)\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?)/);
-    const price = priceMatch ? parsePriceText(priceMatch[1]) : null;
+    const price = (priceMatch && parsePriceText(priceMatch[1])) || null;
 
     // Extract score if present in RSS metadata or description (e.g. "Score: 24" or "+18")
     const scoreMatch = desc.match(/(?:Score|Votes|Rating)\s*:\s*([+-]?\d+)/i);
@@ -104,7 +104,7 @@ export function parseCamelTopDropsRss(xml: string, currency = "CAD"): RadarCandi
     const currentPriceMatch =
       title.match(/\bto\s+(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?)/i) ??
       `${title} ${desc}`.match(/(?:CA\$|CDN\$|US\$|\$|£|€)\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?)/);
-    const price = currentPriceMatch ? parsePriceText(currentPriceMatch[1]) : null;
+    const price = (currentPriceMatch && parsePriceText(currentPriceMatch[1])) || null;
 
     const asinMatch = link.match(/\/product\/([A-Z0-9]{10})/i);
     const externalKey = asinMatch ? `camel:${asinMatch[1].toUpperCase()}` : `camel:${link}`;
@@ -126,32 +126,16 @@ export function parseCamelTopDropsRss(xml: string, currency = "CAD"): RadarCandi
   return results;
 }
 
-export async function fetchRedFlagDeals(
-  currency = "CAD",
-  fetchImpl: FetchLike = fetch,
-): Promise<RadarCandidate[]> {
-  try {
-    const res = await fetchImpl("https://forums.redflagdeals.com/feed/forum/9", {
-      headers: {
-        "user-agent": "Vantage/0.1 (self-hosted deal radar)",
-        accept: "application/rss+xml, application/xml, text/xml;q=0.9",
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!res.ok) return [];
-    const xml = await res.text();
-    return parseRedFlagDealsRss(xml, currency);
-  } catch {
-    return [];
-  }
+export interface RadarFeedResult {
+  outcome: "ok" | "blocked" | "failed";
+  candidates: RadarCandidate[];
 }
 
-export async function fetchCamelTopDrops(
-  region: RegionCode,
-  fetchImpl: FetchLike = fetch,
-): Promise<RadarCandidate[]> {
-  const cfg = getRegionConfig(region);
-  const url = `https://${cfg.camelSubdomain}.camelcamelcamel.com/top_drops/feed`;
+async function fetchFeed(
+  url: string,
+  parse: (xml: string) => RadarCandidate[],
+  fetchImpl: FetchLike,
+): Promise<RadarFeedResult> {
   try {
     const res = await fetchImpl(url, {
       headers: {
@@ -160,12 +144,45 @@ export async function fetchCamelTopDrops(
       },
       signal: AbortSignal.timeout(12000),
     });
-    if (!res.ok) return [];
-    const xml = await res.text();
-    return parseCamelTopDropsRss(xml, cfg.currency);
+    if (!res.ok) {
+      const refused = res.status === 403 || res.status === 429 || res.status === 503;
+      return { outcome: refused ? "blocked" : "failed", candidates: [] };
+    }
+    return { outcome: "ok", candidates: parse(await res.text()) };
   } catch {
-    return [];
+    return { outcome: "failed", candidates: [] };
   }
+}
+
+export function readRedFlagDealsFeed(currency = "CAD", fetchImpl: FetchLike = fetch): Promise<RadarFeedResult> {
+  return fetchFeed(
+    "https://forums.redflagdeals.com/feed/forum/9",
+    (xml) => parseRedFlagDealsRss(xml, currency),
+    fetchImpl,
+  );
+}
+
+export function readCamelTopDropsFeed(region: RegionCode, fetchImpl: FetchLike = fetch): Promise<RadarFeedResult> {
+  const cfg = getRegionConfig(region);
+  return fetchFeed(
+    `https://${cfg.camelSubdomain}.camelcamelcamel.com/top_drops/feed`,
+    (xml) => parseCamelTopDropsRss(xml, cfg.currency),
+    fetchImpl,
+  );
+}
+
+export async function fetchRedFlagDeals(
+  currency = "CAD",
+  fetchImpl: FetchLike = fetch,
+): Promise<RadarCandidate[]> {
+  return (await readRedFlagDealsFeed(currency, fetchImpl)).candidates;
+}
+
+export async function fetchCamelTopDrops(
+  region: RegionCode,
+  fetchImpl: FetchLike = fetch,
+): Promise<RadarCandidate[]> {
+  return (await readCamelTopDropsFeed(region, fetchImpl)).candidates;
 }
 
 export interface MatchedRadarCandidate {

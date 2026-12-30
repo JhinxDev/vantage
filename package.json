@@ -1,7 +1,7 @@
 {
   "name": "vantage",
-  "version": "0.5.2",
-  "description": "Self-hosted Amazon & eBay deal tracker with companion browser sync, anti-mediocre deal scoring, keyword radar, and Discord alerts.",
+  "version": "0.6.0",
+  "description": "Self-hosted price tracker for Amazon and eBay with a browser extension, honest deal scores, eBay comparisons and Discord alerts.",
   "license": "MIT",
   "author": "JhinxDev",
   "homepage": "https://github.com/JhinxDev/vantage#readme",
@@ -34,16 +34,21 @@
   "scripts": {
     "dev": "node --import tsx src/cli.ts serve",
     "dev:web": "vite",
+    "demo": "vite build && node --import tsx scripts/demo.ts",
     "build": "npm run build:server && npm run build:web && npm run build:extension",
     "build:server": "tsc -p tsconfig.json",
     "build:web": "vite build",
     "build:extension": "node scripts/pack-extension.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit && tsc -p tests/tsconfig.json",
     "test": "node --import tsx --test tests/*.test.ts",
+    "test:ui": "vite build && node --import tsx --test tests/ui/*.test.ts",
     "start": "node dist/server/cli.js serve",
     "mcp": "node dist/server/cli.js mcp"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource/plus-jakarta-sans": "^6.0.1",
+    "@tanstack/react-query": "^5.109.0",
     "lucide-react": "^1.94.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

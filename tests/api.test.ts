@@ -122,16 +122,19 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
     assert.equal(syncRes.alertsSent, 1);
     assert.equal(discordRequests.length, 1);
 
-    // 5. Re-sync empty cart -> archives removed item while preserving DB record
-    const archiveRes = await fetch(`${baseUrl}/api/sync/amazon`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${tokenRes.token}`,
-      },
-      body: JSON.stringify({ region: "CA", cart: [], savedForLater: [] }),
-    }).then((r) => r.json());
-    assert.equal(archiveRes.archived, 1);
+    // 5. An extension that cannot say it saw the whole cart archives nothing with an empty one.
+    // Once it says the cart is complete, the removed item is archived and its record stays.
+    const syncAmazon = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/sync/amazon`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${tokenRes.token}`,
+        },
+        body: JSON.stringify({ region: "CA", cart: [], savedForLater: [], ...body }),
+      }).then((r) => r.json());
+    assert.equal((await syncAmazon({})).archived, 0);
+    assert.equal((await syncAmazon({ complete: { cart: true, saved: true } })).archived, 1);
 
     // 6. Radar Rule + Scan -> creates Radar Deal + sends Discord alert
     await fetch(`${baseUrl}/api/radar/rules`, {
@@ -139,7 +142,7 @@ test("Vantage API end-to-end flow: auth sync, archiving, radar promotion, masked
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "NVMe Deals", keywords: ["NVMe"], maxPrice: 180 }),
     });
-    const scanRes = await fetch(`${baseUrl}/api/radar/scan`, { method: "POST" }).then((r) => r.json());
+    const scanRes = await fetch(`${baseUrl}/api/radar/scan?wait=1`, { method: "POST" }).then((r) => r.json());
     assert.equal(scanRes.newDeals, 1);
     assert.equal(scanRes.alertsSent, 1);
 
