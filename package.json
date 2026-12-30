@@ -49,7 +49,7 @@
     "@fontsource-variable/inter": "^6.0.1",
     "@fontsource/plus-jakarta-sans": "^6.0.1",
     "@tanstack/react-query": "^5.109.0",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.96.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
