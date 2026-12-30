@@ -696,10 +696,14 @@ test("a price of 0 or less is no price, shipping may be 0", async (t) => {
   assert.equal(listings[0].shippingCost, 0);
 
   // An empty watchlist archives only when the extension says it is empty.
-  const empty = async (body: Record<string, unknown>) =>
-    (await app.call("/api/sync/ebay", "POST", body, auth)).data.archived;
+  const empty = async (body: Record<string, unknown>, version = "0.6.0") =>
+    (await app.call("/api/sync/ebay", "POST", body, version ? { ...auth, "x-vantage-extension": version } : auth)).data.archived;
   assert.equal(await empty({ watchlist: [] }), 0);
   assert.equal(await empty({ watchlist: [], archiveMissing: false }), 0);
+  // Version 0.5.2 claimed to have seen everything on every page, and did not say who it is.
+  const other = [{ itemId: "123456789013", title: "Other", listedPrice: 5 }];
+  assert.equal(await empty({ watchlist: other, archiveMissing: true }, ""), 0);
+  assert.equal(await empty({ watchlist: other, archiveMissing: true }), 1);
   assert.equal(await empty({ watchlist: [], archiveMissing: true }), 1);
 });
 

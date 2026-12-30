@@ -103,6 +103,8 @@ export class CycleTally {
 export interface PriceCycleHost {
   db: VantageDatabase;
   check(itemId: number): Promise<{ status: CheckOutcome | "not_found"; alertSent: boolean }>;
+  /** For an item that is not checked this time. */
+  sendHeldAlert(item: TrackedItem): Promise<boolean>;
   stopped(): boolean;
 }
 
@@ -117,6 +119,7 @@ export async function runPriceCycle(host: PriceCycleHost, job: JobState, delayMs
     if (host.stopped()) break;
     if (!tally.mayAsk(item.marketplace)) {
       tally.skipped += 1;
+      if (await host.sendHeldAlert(item)) tally.alertsSent += 1;
       continue;
     }
     if (!first && delayMs > 0) {
@@ -141,6 +144,7 @@ export async function runPriceCycle(host: PriceCycleHost, job: JobState, delayMs
     job.message = tally.message();
   }
 
+  job.alertsSent = tally.alertsSent;
   job.message = tally.message();
   db.recordPriceCycle({
     source: "scheduler",

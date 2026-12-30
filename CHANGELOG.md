@@ -31,11 +31,11 @@ A rework of the whole app: a new interface, a server that checks every item in t
 - Syncing no longer waits on a price history site that refuses the server. It is asked again after six hours.
 - An alert no longer goes out for a price that is more than three days old.
 - "Stay quiet" on an item now also holds back its eBay alerts, and so does buying or archiving it.
-- Quiet hours now hold back every kind of alert, and one that was held is sent afterwards if the deal is still there.
+- Quiet hours now hold back every kind of alert, and one that was held is sent afterwards if the deal is still there. The same goes for an alert Discord was too busy to take.
 - One deal is announced once, also when it is in the cart and in Saved for later.
 - An item you archive stays archived while it is still in your cart. Taking it out and adding it again brings it back.
 - Your eBay watchlist opened on another eBay site no longer doubles or archives items.
-- Pasting a link you already track no longer changes its stock, its Prime mark or its list.
+- Pasting a link you already track no longer changes its stock or its Prime mark, and an item you track by hand is not archived because it left your cart.
 - All alerts of an item are shown, and a repeated held-back alert is counted instead of listed again.
 
 ### Security
@@ -45,6 +45,7 @@ A rework of the whole app: a new interface, a server that checks every item in t
 ### Changed
 - API errors use matching status codes and carry a `code`. `POST /api/sync/refresh-all`, `/api/radar/scan` and `/api/compare/scan-all` answer 202 at once. Add `?wait=1` for the old behaviour.
 - The database is upgraded on the first start, after a backup is written next to it.
+- Extensions before 0.6.0 still add and update items, but no longer archive any, because they cannot tell whether they saw the whole list.
 - Pages and data are compressed and cached, and fonts are served by Vantage itself.
 - **Dependency Updates & README Header:** Updated `typescript` to `7.1.2`, `playwright` to `1.66.1`, and `lucide-react` to `1.94.0`, and brought the README header in line with the public repository standard.
 

@@ -8,6 +8,7 @@ import {
   type FetchLike,
 } from "./collectors/amazon.js";
 import {
+  isDiscordBusy,
   sendDiscordCrossMarketAlert,
   sendDiscordDealAlert,
   sendDiscordEbayHuntAlert,
@@ -39,7 +40,9 @@ import {
   evaluateAlertDecision,
   isSnoozed,
   isWithinQuietHours,
-  QUIET_HOURS_REASON,
+  EBAY_DEAL_TRIGGER,
+  HELD_BY_DISCORD,
+  HELD_BY_QUIET_HOURS,
   parseCouponText,
   parsePriceText,
 } from "./scoring.js";
@@ -471,6 +474,11 @@ export class VantageScheduler {
     }
   }
 
+  /** A shop that refuses must not swallow an alert that was only waiting to be sent. */
+  private async sendHeldAlert(item: TrackedItem): Promise<boolean> {
+    return this.db.isAlertHeld({ itemId: item.id }) && (await this.evaluateAndNotifyItem(item));
+  }
+
   private async notifyItem(item: TrackedItem): Promise<boolean> {
     const settings = this.db.getSettings();
     const webhookUrl = this.db.getDiscordWebhookUrl();
@@ -540,8 +548,8 @@ export class VantageScheduler {
       currency: item.currency,
       dealScore: scoreResult.score,
       triggerReason: decision.triggerSummary,
-      status: "failed",
-      detail: res.error ?? "Discord webhook failed",
+      status: isDiscordBusy(res) ? "suppressed" : "failed",
+      detail: isDiscordBusy(res) ? HELD_BY_DISCORD : (res.error ?? "Discord webhook failed"),
     });
     return false;
   }
@@ -558,8 +566,7 @@ export class VantageScheduler {
     }
     const failed = async (status: "throttled" | "error", detail?: string) => {
       this.db.markItemChecked(existing.id, status);
-      // A shop that refuses must not swallow an alert that only waited for the end of quiet hours.
-      const alertSent = this.db.isAlertHeld({ itemId: existing.id }) && (await this.evaluateAndNotifyItem(existing));
+      const alertSent = await this.sendHeldAlert(existing);
       return { item: this.db.getItemById(existing.id), status, alertSent, detail };
     };
     // A check never changes whether an item is active, archived or purchased.
@@ -629,7 +636,12 @@ export class VantageScheduler {
   private priceRefreshJob(trigger: JobState["trigger"], delayMs: number): StartedJob {
     return this.jobs.start("price_refresh", trigger, (job) =>
       runPriceCycle(
-        { db: this.db, check: (id) => this.refreshSingleItem(id), stopped: () => this.stopped },
+        {
+          db: this.db,
+          check: (id) => this.refreshSingleItem(id),
+          sendHeldAlert: (item) => this.sendHeldAlert(item),
+          stopped: () => this.stopped,
+        },
         job,
         delayMs,
       ),
@@ -795,7 +807,7 @@ export class VantageScheduler {
             dealScore: res.deal.dealScore,
             triggerReason: `Radar Rule: ${m.rule.name}`,
             status: "suppressed",
-            detail: `${QUIET_HOURS_REASON}. Sent afterwards if the deal is still there.`,
+            detail: HELD_BY_QUIET_HOURS,
           });
         }
         continue;
@@ -815,10 +827,12 @@ export class VantageScheduler {
         currency: res.deal.currency,
         dealScore: res.deal.dealScore,
         triggerReason: `Radar Rule: ${m.rule.name}`,
-        status: sendRes.ok ? "sent" : "failed",
+        status: sendRes.ok ? "sent" : isDiscordBusy(sendRes) ? "suppressed" : "failed",
         detail: sendRes.ok
           ? `Delivered (HTTP ${sendRes.statusCode ?? 204})`
-          : (sendRes.error ?? "Discord webhook failed"),
+          : isDiscordBusy(sendRes)
+            ? HELD_BY_DISCORD
+            : (sendRes.error ?? "Discord webhook failed"),
       });
     }
   }
@@ -1038,7 +1052,7 @@ export class VantageScheduler {
         (prevPrice - topSteal.allInPrice >= 5 ||
           (prevPrice - topSteal.allInPrice) / prevPrice >= 0.05);
 
-      const triggerReason = `Parallel eBay Canada Deal (${amazonItem.bucket === "amazon_cart" ? "Amazon Cart" : "Saved for Later"})`;
+      const triggerReason = `${EBAY_DEAL_TRIGGER} (${amazonItem.bucket === "amazon_cart" ? "Amazon Cart" : "Saved for Later"})`;
 
       if (inCooldown && !droppedEnough) {
         this.db.recordAlertLog({

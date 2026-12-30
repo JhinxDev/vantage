@@ -436,8 +436,17 @@ function parseClockMinutes(hhmm: string): number | null {
   return h * 60 + min;
 }
 
-/** Starts the log line of every alert held back by quiet hours, which is how they are found again. */
-export const QUIET_HOURS_REASON = "Quiet hours";
+/** Starts the reason of an alert about an eBay deal for an Amazon item. */
+export const EBAY_DEAL_TRIGGER = "Parallel eBay Canada Deal";
+
+const SENT_LATER = "Sent afterwards if the deal is still there.";
+export const HELD_BY_QUIET_HOURS = `Quiet hours. ${SENT_LATER}`;
+export const HELD_BY_DISCORD = `Discord was busy. ${SENT_LATER}`;
+
+/** Version 0.5.2 wrote the hours into the line, so only its start is compared. */
+export function isHeldReason(detail: string | null): boolean {
+  return detail !== null && (detail.startsWith("Quiet hours") || detail === HELD_BY_DISCORD);
+}
 
 export function isWithinQuietHours(settings: Pick<AppSettings, "quietHoursEnabled" | "quietHoursStart" | "quietHoursEnd">, now: Date, timezone: string): boolean {
   if (!settings.quietHoursEnabled) return false;
@@ -543,7 +552,7 @@ export function evaluateAlertDecision(
     return {
       shouldSend: false,
       status: "suppressed",
-      reason: `${QUIET_HOURS_REASON}. Sent afterwards if the deal is still there.`,
+      reason: HELD_BY_QUIET_HOURS,
       triggerSummary,
     };
   }

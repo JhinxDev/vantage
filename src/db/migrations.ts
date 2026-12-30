@@ -1,7 +1,8 @@
-import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { sanitizeImageUrl, sanitizeProductTitle } from "../collectors/amazon.js";
-import type { DbContext, Row } from "./context.js";
+import { nowIso, type DbContext, type Row } from "./context.js";
 import { BASE_SCHEMA } from "./schema.js";
 import { recalculateAllScores, SCORE_VERSION } from "./scores.js";
 import { setSettingRaw } from "./settings.js";
@@ -30,9 +31,23 @@ export function runMigrations(ctx: DbContext, dbPath: string): void {
   }
 }
 
+/** How much history a database holds, or null when it cannot be read. */
+function countReadings(path: string): number | null {
+  try {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      return Number(db.prepare("SELECT COUNT(*) AS n FROM price_snapshots").get()?.n);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Keeps the file as it was before the upgrade. Without that copy nothing is changed. An earlier
- * copy is replaced: whoever went back to it and upgrades again has everything it held, and more.
+ * copy is replaced when this one holds at least as much. Otherwise it stays, under a dated name.
  */
 function backUp(ctx: DbContext, dbPath: string): void {
   const target = join(dirname(dbPath), "backups", `vantage-before-v${SCHEMA_VERSION}.sqlite`);
@@ -42,6 +57,12 @@ function backUp(ctx: DbContext, dbPath: string): void {
     mkdirSync(dirname(target), { recursive: true });
     rmSync(partial, { force: true });
     ctx.db.prepare("VACUUM INTO ?").run(partial);
+    if (existsSync(target)) {
+      const kept = countReadings(target);
+      if (kept === null || kept > (countReadings(partial) ?? 0)) {
+        renameSync(target, target.replace(".sqlite", `-kept-${nowIso().replace(/[:.]/g, "-")}.sqlite`));
+      }
+    }
     renameSync(partial, target);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

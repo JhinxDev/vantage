@@ -12,8 +12,9 @@ import type {
 } from "../types.js";
 import { ensureCrossMarketLink, getCrossMarketLinkByAmazonId, recalculateCrossMarketLink } from "./comparisons.js";
 import { nowIso, positivePrice, type DbContext } from "./context.js";
-import { getEbayItemOfAnyRegion, getItemByExternal, getItemById } from "./item-reads.js";
+import { getItemByExternal, getItemById } from "./item-reads.js";
 import { recalculateItemScore } from "./scores.js";
+import { getSettings } from "./settings.js";
 import { recordSnapshot } from "./snapshots.js";
 import { recordShopAnswer } from "./status.js";
 
@@ -57,15 +58,18 @@ function isAmazonList(bucket: ItemBucket): boolean {
 
 export function upsertItem(ctx: DbContext, input: UpsertTrackedItemInput): { item: TrackedItem; created: boolean } {
   return ctx.transaction(() => {
-    const existing = getItemByExternal(ctx, input.marketplace, input.region, input.externalId);
-    if (existing) return { item: updateExisting(ctx, existing, input), created: false };
-    const elsewhere = input.marketplace === "ebay" ? getEbayItemOfAnyRegion(ctx, input.externalId) : null;
-    if (elsewhere) {
-      // The same listing on another eBay site. Its price there is in another currency, so it is not taken.
-      const seen = { ...input, url: elsewhere.url, listedPrice: null };
-      return { item: updateExisting(ctx, elsewhere, seen), created: false };
+    // The eBay watchlist is one list on every eBay site. Opened abroad it confirms the item of
+    // the home site, whose price is in another currency and is therefore left alone.
+    const home = input.bucket === "ebay_watchlist" ? getSettings(ctx).defaultRegion : input.region;
+    const atHome = home === input.region ? null : getItemByExternal(ctx, input.marketplace, home, input.externalId);
+    if (atHome) {
+      const seen = { ...input, url: atHome.url, listedPrice: null };
+      return { item: updateExisting(ctx, atHome, seen), created: false };
     }
-    return { item: insertNew(ctx, input), created: true };
+    const existing = getItemByExternal(ctx, input.marketplace, input.region, input.externalId);
+    return existing
+      ? { item: updateExisting(ctx, existing, input), created: false }
+      : { item: insertNew(ctx, input), created: true };
   });
 }
 
@@ -138,9 +142,19 @@ function insertNew(ctx: DbContext, input: UpsertTrackedItemInput): TrackedItem {
   return scored;
 }
 
-function wasArchivedByUser(ctx: DbContext, itemId: number): boolean {
-  const row = ctx.prepare("SELECT archived_by_user AS yes FROM tracked_items WHERE id = ?").get(itemId);
+/** Archived by hand while it was in a shop list, and as far as known it still is. */
+function isLeftInShopList(ctx: DbContext, item: TrackedItem): boolean {
+  if (item.status !== "archived" || item.bucket === "manual") return false;
+  const row = ctx.prepare("SELECT archived_by_user AS yes FROM tracked_items WHERE id = ?").get(item.id);
   return Number(row?.yes) === 1;
+}
+
+/**
+ * The list of an item that is tracked by hand. One that had left its shop list becomes a
+ * manual item, or the next sync would archive it again. A sync that sees it puts it back.
+ */
+function listWhenTracked(ctx: DbContext, item: TrackedItem): ItemBucket {
+  return item.status === "active" || isLeftInShopList(ctx, item) ? item.bucket : "manual";
 }
 
 function updateExisting(ctx: DbContext, existing: TrackedItem, input: UpsertTrackedItemInput): TrackedItem {
@@ -163,13 +177,12 @@ function updateExisting(ctx: DbContext, existing: TrackedItem, input: UpsertTrac
   const keepTitle =
     !cleanedTitle || (PLACEHOLDER_TITLE.test(cleanedTitle) && !PLACEHOLDER_TITLE.test(existing.title));
   const storedImage = existing.imageUrl && !isPlaceholderImageUrl(existing.imageUrl) ? existing.imageUrl : null;
-  // "manual" only says where a new item came from. A known one keeps its list.
-  const bucket = input.bucket === "manual" ? existing.bucket : input.bucket;
+  const bucket = input.bucket === "manual" ? listWhenTracked(ctx, existing) : input.bucket;
   const inStock = input.inStock ?? existing.inStock;
   const reactivate = input.reactivate ?? (input.snapshotSource === "live_check" ? "never" : "archived");
   const status: ItemStatus =
     reactivate === "always" ||
-    (reactivate === "archived" && existing.status === "archived" && !wasArchivedByUser(ctx, existing.id))
+    (reactivate === "archived" && existing.status === "archived" && !isLeftInShopList(ctx, existing))
       ? "active"
       : existing.status;
   const listingType =
@@ -312,7 +325,7 @@ export function patchItem(ctx: DbContext, itemId: number, patch: ItemPatch): Tra
       .run(
         patch.targetPrice !== undefined ? positivePrice(patch.targetPrice) : existing.targetPrice,
         patch.sensitivity !== undefined ? patch.sensitivity : existing.sensitivity,
-        patch.bucket ?? existing.bucket,
+        patch.bucket ?? (patch.status === "active" ? listWhenTracked(ctx, existing) : existing.bucket),
         patch.status ?? existing.status,
         patch.status ?? "unchanged",
         patch.snoozedUntil !== undefined ? patch.snoozedUntil : existing.snoozedUntil,

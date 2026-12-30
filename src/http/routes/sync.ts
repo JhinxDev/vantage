@@ -230,15 +230,15 @@ export function syncRoutes(router: AppRouter): void {
       const body = await readJsonObject(context.req);
       const region = bodyRegion(body, db.getSettings().defaultRegion);
       const rows = rowList(body, "watchlist");
-      const archiveMissing = optionalBoolean(body, "archiveMissing");
       const inputs = rows.map((row) => ebayRow(row, region)).filter(present);
-      // An empty watchlist archives only when the extension says outright that it is empty.
-      const archive =
-        inputs.length > 0 ? (archiveMissing ?? true) : rows.length === 0 && archiveMissing === true;
+      // Only a watchlist seen in full archives what it lacks. Extensions before 0.6.0 claimed that
+      // for every page and did not report their version.
+      const seenInFull = optionalBoolean(body, "archiveMissing") === true && extensionVersion(context.req) !== null;
+      const archive = seenInFull && (inputs.length > 0 || rows.length === 0);
 
       // eBay keeps one watchlist for all its sites, so it is not limited to one region.
       const result = db.syncBucketItems("ebay", "ebay_watchlist", inputs, archive, {
-        confirmedEmpty: rows.length === 0 && archiveMissing === true,
+        confirmedEmpty: rows.length === 0,
       });
 
       let alertsSent = 0;

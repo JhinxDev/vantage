@@ -278,13 +278,15 @@ function Summary({ item }: { item: TrackedItem }) {
 
   // The message comes from the action itself: this page may be gone by the time the answer is in.
   const moveTo = useAction(
-    ({ status }: { status: ItemStatus; text: string; before: ItemStatus }) => api.patchItem(item.id, { status }),
+    ({ status }: { status: ItemStatus; text: string; before: Pick<TrackedItem, "status" | "bucket"> }) =>
+      api.patchItem(item.id, { status }),
     (_, { text, before }) => {
-      toast(text, { action: { label: "Undo", run: () => patch.mutate({ status: before }) } });
+      toast(text, { action: { label: "Undo", run: () => patch.mutate(before) } });
       return null;
     },
   );
-  const move = (status: ItemStatus, text: string) => moveTo.mutate({ status, text, before: item.status });
+  const move = (status: ItemStatus, text: string) => 
+    moveTo.mutate({ status, text, before: { status: item.status, bucket: item.bucket } });
 
   const moved = item.previousPrice !== null && item.effectivePrice !== null;
   const extras = [

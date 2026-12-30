@@ -26,7 +26,7 @@ function setup(t: TestContext) {
   const db = new VantageDatabase(config, ":memory:");
   const replies = new Map<string, Reply>();
   const asked: string[] = [];
-  const state = { amazon: "price" as Reply, ebay: "price" as Reply, price: "50.00", feeds: 0, history: 404, historyAsked: 0, rss: "<rss></rss>" };
+  const state = { amazon: "price" as Reply, ebay: "price" as Reply, price: "50.00", feeds: 0, history: 404, historyAsked: 0, rss: "<rss></rss>", discord: 204 };
 
   const fetchImpl = (async (input: unknown) => {
     const url = String(input);
@@ -38,7 +38,7 @@ function setup(t: TestContext) {
       state.historyAsked += 1;
       return new Response("", { status: state.history });
     }
-    if (url.includes("discord.com")) return new Response(null, { status: 204 });
+    if (url.includes("discord.com")) return new Response(null, { status: state.discord });
 
     const shop = url.includes("ebay") ? "ebay" : "amazon";
     const id = url.split("/").pop()!;
@@ -329,6 +329,41 @@ test("quiet hours hold every alert back and send it afterwards", async (t) => {
   assert.equal((await scheduler.refreshSingleItem(item.id)).alertSent, true);
   assert.equal((await scheduler.refreshSingleItem(item.id)).alertSent, false);
   assert.equal(sent(), 2);
+});
+
+test("held alerts go out in one check, also for items it does not reach", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T12:00:00Z") });
+  const { db, scheduler, state, add } = setup(t);
+  db.updateSettings({ discordWebhookUrl: WEBHOOK, quietHoursEnabled: true, quietHoursStart: "00:00", quietHoursEnd: "23:59" });
+  const items = [1, 2, 3, 4, 5, 6].map((n) => db.patchItem(add("amazon", `AMAZON000${n}`, 40).id, { targetPrice: 50 })!);
+  for (const item of items) await scheduler.evaluateAndNotifyItem(item);
+  // A line about an eBay deal for the same item does not hide what is still to be sent.
+  db.recordAlertLog({
+    itemId: items[5].id, radarDealId: null, channel: "discord", title: "On eBay", effectivePrice: 30, currency: "CAD",
+    dealScore: 90, triggerReason: "Parallel eBay Canada Deal (Amazon Cart)", status: "suppressed", detail: "Within 168h cooldown",
+  });
+  db.updateSettings({ quietHoursEnabled: false });
+
+  state.amazon = "refuse";
+  assert.equal((await scheduler.startPriceRefresh("manual").finished).alertsSent, 6);
+  assert.equal((await scheduler.startPriceRefresh("manual").finished).alertsSent, 0);
+});
+
+test("an alert Discord was too busy for is sent the next time", async (t) => {
+  const { db, scheduler, state, add } = setup(t);
+  db.updateSettings({ discordWebhookUrl: WEBHOOK });
+  db.createRadarRule({ name: "Widgets", keywords: ["widget"], sources: ["rfd"] });
+  state.rss = "<rss><channel><item><title>Shop: Sample Widget $20</title><link>https://forums.redflagdeals.com/sample-widget-1/</link></item></channel></rss>";
+  const item = db.patchItem(add("amazon", "AMAZON0001", 40).id, { targetPrice: 50 })!;
+
+  state.discord = 429;
+  assert.equal((await scheduler.runRadarScan()).alertsSent, 0);
+  assert.equal(await scheduler.evaluateAndNotifyItem(item), false);
+  state.discord = 204;
+  state.amazon = "refuse";
+  assert.equal((await scheduler.runRadarScan()).alertsSent, 1);
+  assert.equal((await scheduler.runRadarScan()).alertsSent, 0);
+  assert.equal((await scheduler.refreshSingleItem(item.id)).alertSent, true);
 });
 
 test("a radar run reports its feeds as a job", async (t) => {

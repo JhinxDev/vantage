@@ -1,4 +1,4 @@
-import { QUIET_HOURS_REASON } from "../scoring.js";
+import { EBAY_DEAL_TRIGGER, isHeldReason } from "../scoring.js";
 import type { AlertLog, SyncEvent } from "../types.js";
 import { nowIso, type DbContext, type Row } from "./context.js";
 
@@ -175,9 +175,13 @@ export function listAlertLogs(ctx: DbContext, filters: AlertLogFilters = {}): Al
 export function isAlertHeld(ctx: DbContext, of: { itemId: number } | { radarDealId: number }): boolean {
   const [column, id] = "itemId" in of ? ["item_id", of.itemId] : ["radar_deal_id", of.radarDealId];
   const row = ctx
-    .prepare(`SELECT status, detail FROM alert_logs WHERE ${column} = ? ORDER BY last_seen_at DESC, id DESC LIMIT 1`)
-    .get(id) as Row | undefined;
-  return row?.status === "suppressed" && String(row.detail).startsWith(QUIET_HOURS_REASON);
+    .prepare(
+      // The eBay deals found for an item are logged under it too, but say nothing about its own alert.
+      `SELECT status, detail FROM alert_logs WHERE ${column} = ? AND trigger_reason NOT LIKE ? || '%'
+       ORDER BY last_seen_at DESC, id DESC LIMIT 1`,
+    )
+    .get(id, EBAY_DEAL_TRIGGER) as Row | undefined;
+  return row?.status === "suppressed" && isHeldReason(row.detail === null ? null : String(row.detail));
 }
 
 export function pruneLogs(ctx: DbContext, retentionDays: number): { syncEvents: number; alertLogs: number } {

@@ -172,6 +172,11 @@ export async function sendDiscordDealAlert(
   return postWebhook(webhookUrl, buildItemDealEmbed(item, triggerReason), fetchImpl);
 }
 
+/** Discord limits how many messages come at once. Such an alert is worth another try. */
+export function isDiscordBusy(res: { ok: boolean; statusCode?: number }): boolean {
+  return !res.ok && res.statusCode !== undefined && (res.statusCode === 429 || res.statusCode >= 500);
+}
+
 export async function sendDiscordRadarAlert(
   webhookUrl: string,
   deal: RadarDeal,

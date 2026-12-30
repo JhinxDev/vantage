@@ -144,14 +144,6 @@ export function getItemById(ctx: DbContext, id: number): TrackedItem | null {
   return row ? mapTrackedItem(row) : null;
 }
 
-/** An eBay listing number is the same on every eBay site. */
-export function getEbayItemOfAnyRegion(ctx: DbContext, externalId: string): TrackedItem | null {
-  const row = ctx
-    .prepare("SELECT * FROM tracked_items WHERE marketplace = 'ebay' AND external_id = ? ORDER BY id LIMIT 1")
-    .get(externalId) as Row | undefined;
-  return row ? mapTrackedItem(row) : null;
-}
-
 export function getItemByExternal(
   ctx: DbContext,
   marketplace: Marketplace,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -488,6 +488,33 @@ test("a 0.5.2 database is backed up, upgraded in place and keeps every row", (t)
   const second = new DatabaseSync(backupPath, { readOnly: true });
   assert.equal((second.prepare("SELECT title FROM tracked_items WHERE id = 1").get() as { title: string }).title, "Changed since");
   second.close();
+  assert.equal(readdirSync(join(dir, "backups")).length, 1);
+});
+
+test("a backup with more in it is never replaced by a smaller one", (t) => {
+  const { dir, open } = tempDir(t);
+  const file = join(dir, "vantage.sqlite");
+  const older = (empty: boolean) => {
+    for (const end of ["", "-wal", "-shm"]) rmSync(file + end, { force: true });
+    writeOldDatabase(file);
+    const db = new DatabaseSync(file);
+    if (empty) db.exec("DELETE FROM price_snapshots");
+    db.close();
+  };
+  older(false);
+  open().close();
+  older(true);
+  open().close();
+  older(true);
+  open().close();
+
+  const count = (name: string) => {
+    const db = new DatabaseSync(join(dir, "backups", name), { readOnly: true });
+    const { n } = db.prepare("SELECT COUNT(*) AS n FROM price_snapshots").get() as { n: number };
+    db.close();
+    return n;
+  };
+  assert.deepEqual(readdirSync(join(dir, "backups")).map(count).sort(), [0, 1206]);
 });
 
 test("nothing is changed when the backup cannot be written", (t) => {
@@ -652,6 +679,52 @@ test("the eBay watchlist is the same list on every eBay site", (t) => {
     [kept.status, kept.region, kept.currency, kept.effectivePrice, kept.targetPrice, kept.url],
     ["active", "CA", "CAD", 100, 80, "https://www.ebay.ca/itm/406000000001"],
   );
+});
+
+test("an eBay item first seen abroad gets its own item once the home site shows it", (t) => {
+  const db = memoryDb(t);
+  const seen = (region: "CA" | "US", listedPrice: number, bucket: "ebay_watchlist" | "manual" = "ebay_watchlist") =>
+    input("406000000001", {
+      marketplace: "ebay",
+      bucket,
+      region,
+      currency: region === "CA" ? "CAD" : "USD",
+      url: `https://www.ebay.${region === "CA" ? "ca" : "com"}/itm/406000000001`,
+      listedPrice,
+    });
+  const sync = (region: "CA" | "US", price: number) =>
+    db.syncBucketItems("ebay", "ebay_watchlist", [seen(region, price)], true).syncedItems[0];
+
+  const abroad = sync("US", 72);
+  const home = sync("CA", 100);
+  assert.notEqual(home.id, abroad.id);
+  assert.equal(sync("CA", 90).effectivePrice, 90);
+  assert.equal(db.getItemById(abroad.id)!.status, "archived");
+  assert.equal(sync("US", 60).id, home.id);
+  assert.deepEqual(db.listItems({ status: "active" }).map((i) => [i.id, i.effectivePrice]), [[home.id, 90]]);
+
+  // A link pasted from another site is a wish for that site and its currency.
+  assert.equal(db.upsertItem(seen("US", 60, "manual")).item.id, abroad.id);
+});
+
+test("an item tracked by hand is not archived because it left its shop list", (t) => {
+  const db = memoryDb(t);
+  const saved = (ids: string[]) =>
+    db.syncBucketItems("amazon", "amazon_saved", ids.map((id) => input(id, { bucket: "amazon_saved" })), true).syncedItems;
+  const [pasted, again] = saved(["SAMPLE0001", "SAMPLE0002", "SAMPLE0003"]);
+  saved(["SAMPLE0003"]);
+
+  assert.equal(db.upsertItem(input("SAMPLE0001", { bucket: "manual", reactivate: "always" })).item.bucket, "manual");
+  assert.equal(db.patchItem(again.id, { status: "active" })!.bucket, "manual");
+  saved(["SAMPLE0003"]);
+  assert.deepEqual([pasted, again].map((i) => db.getItemById(i.id)!.status), ["active", "active"]);
+  saved(["SAMPLE0001", "SAMPLE0003"]);
+  assert.equal(db.getItemById(pasted.id)!.bucket, "amazon_saved");
+
+  // Archived by hand while in no shop list, then put in the cart: a new wish.
+  db.patchItem(again.id, { status: "archived" });
+  db.syncBucketItems("amazon", "amazon_cart", [input("SAMPLE0002", { bucket: "amazon_cart" })], true);
+  assert.equal(db.getItemById(again.id)!.status, "active");
 });
 
 test("the Prime flag can be switched off, and is kept when nothing is said", (t) => {

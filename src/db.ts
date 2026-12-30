@@ -316,7 +316,7 @@ export class VantageDatabase {
     return radar.patchRadarDealStatus(this.ctx, dealId, dealStatus);
   }
 
-  /** Whether the newest alert of this item or radar deal is still waiting for the end of quiet hours. */
+  /** Whether the newest alert of this item or radar deal is held back and still to be sent. */
   isAlertHeld(of: { itemId: number } | { radarDealId: number }): boolean {
     return alerts.isAlertHeld(this.ctx, of);
   }
