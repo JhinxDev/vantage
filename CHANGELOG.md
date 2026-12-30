@@ -6,7 +6,47 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-30
+
+A rework of the whole app: a new interface, a server that checks every item in turn and says honestly how old each price is, and a more careful browser extension.
+
+### Added
+- **Price age everywhere:** every item shows when its price was last confirmed. Overview warns when prices are more than three days old, says why, and offers the quickest way to update them.
+- **New interface:** one overview with a table of everything you track and 90-day price lines, list and detail pages for items, comparisons and eBay hunts, one place for all settings, dark, light and automatic appearance, and an address for every page.
+- **Background jobs:** checking all prices, comparing all items and searching the radar now start at once and report progress (`GET /api/jobs`).
+- **Command line:** `vantage` covers items, tracking, price checks, hunts, radar, alerts, jobs and settings, all with `--json`.
+- **MCP:** `vantage_job_status` follows a running job.
+- **Browser extension:** an optional background check of your Amazon cart (off until you turn it on), a clearer popup, and a notice in Vantage when a newer version is ready.
+- **Demo data:** `npm run demo` starts Vantage with made-up products, and `npm run test:ui` uses every page and function in a real browser.
+
+### Fixed
+- Price checks always tried the same few items first and never reached the rest. They now start with the item that has waited longest.
+- A refused check no longer counts as an update of the price.
+- Price charts and scores no longer freeze on the oldest readings of an item.
+- Hiding a deal works, and lasts until the price drops further.
+- A price of 0 is never stored. Existing ones are removed on the first start.
+- Checking the price of an archived or bought item no longer puts it back on the list.
+- "All-time low" needs real long-term data. Vantage no longer claims it after a few days of its own readings.
+- An empty or half-loaded cart page no longer archives your items, and neither does the cart of another country's Amazon.
+- Syncing no longer waits on a price history site that refuses the server. It is asked again after six hours.
+- An alert no longer goes out for a price that is more than three days old.
+- "Stay quiet" on an item now also holds back its eBay alerts, and so does buying or archiving it.
+- Quiet hours now hold back every kind of alert, and one that was held is sent afterwards if the deal is still there. The same goes for an alert that Discord was too busy to take or that could not reach it.
+- One deal is announced once, also when it is in the cart and in Saved for later.
+- An item you archive stays archived while it is still in your cart. Taking it out and adding it again brings it back.
+- Your eBay watchlist opened on another eBay site no longer doubles or archives items.
+- Pasting a link you already track no longer changes its stock or its Prime mark, and an item you track again after it left your cart is no longer archived at the next sync.
+- All alerts of an item are shown, and a repeated held-back alert is counted instead of listed again.
+
+### Security
+- Other websites can no longer send changes to Vantage through your browser.
+- Added a content security policy and the usual protective headers, limits on request size, and proper checks of every value the API accepts.
+
 ### Changed
+- API errors use matching status codes and carry a `code`. `POST /api/sync/refresh-all`, `/api/radar/scan` and `/api/compare/scan-all` answer 202 at once. Add `?wait=1` for the old behaviour.
+- The database is upgraded on the first start, after a backup is written next to it.
+- Extensions before 0.6.0 still add and update items, but no longer archive any, because they cannot tell whether they saw the whole list.
+- Pages and data are compressed and cached, and fonts are served by Vantage itself.
 - **Dependency Updates & README Header:** Updated `typescript` to `7.1.2`, `playwright` to `1.66.1`, and `lucide-react` to `1.94.0`, and brought the README header in line with the public repository standard.
 
 ## 0.5.2 - 2026-12-22

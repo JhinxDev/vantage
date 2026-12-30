@@ -13,7 +13,7 @@
   <a href="https://github.com/JhinxDev/vantage/releases/latest"><img src="https://img.shields.io/github/v/release/JhinxDev/vantage?color=6366f1&style=flat-square" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Node-24%2B-3b82f6?style=flat-square" alt="Node 24+" />
   <img src="https://img.shields.io/badge/Extension-Chrome%20%26%20Edge%20MV3-8b5cf6?style=flat-square" alt="Chrome & Edge MV3 Extension" />
-  <img src="https://img.shields.io/badge/MCP-22%20Tools-10b981?style=flat-square" alt="22 MCP Tools" />
+  <img src="https://img.shields.io/badge/MCP-23%20Tools-10b981?style=flat-square" alt="23 MCP Tools" />
   <a href="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml"><img src="https://github.com/JhinxDev/vantage/actions/workflows/docker-publish.yml/badge.svg" alt="Publish container image (GHCR)" /></a>
 </p>
@@ -24,64 +24,66 @@
   <a href="#interface-tour">Interface Tour</a> ·
   <a href="#companion-extension-setup-chrome--edge">Companion Extension</a> ·
   <a href="#mcp-server-ai-agent-integration">MCP Server</a> ·
+  <a href="#command-line">Command Line</a> ·
+  <a href="#http-api">API</a> ·
   <a href="#environment-variables">Configuration</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**Vantage** is a self-hosted Amazon and eBay deal tracker built around one core rule: never hand your retail session cookies to a server, and never ping Discord over fake "20% off list price" banners. Start with one lightweight Docker container backed by SQLite, sync your live cart or watchlist through the companion browser extension, compare Amazon Cart/Saved items against eBay Canada all-in with taxes and fees, and inspect full-lifetime Amazon price history before you buy. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/vantage/issues).
+**Vantage** is a self-hosted price tracker for Amazon and eBay. It follows your cart, Saved for later and eBay Watchlist, learns what each item usually costs, and tells you on Discord when a price is really low. Your shop passwords and cookies never reach the server: a small browser extension reads the prices from the pages you open yourself. It runs as one Docker container with a SQLite file. Found a problem? Open an [issue](https://github.com/JhinxDev/vantage/issues).
 
 <div align="center">
-  <img src="docs/screenshots/overview.png" alt="Vantage Overview showing tracked items, active steals, and 14-day cart value history" width="960" />
-  <p><em>Actual interface seeded with sample hardware data. Steals trigger only on real All-Time Low, 90-day median drops, or custom target prices.</em></p>
+  <img src="docs/screenshots/overview.png" alt="Vantage overview with items worth buying now, a table of everything tracked with 90-day price lines, and the cart total" width="960" />
+  <p><em>The real interface with made-up products. Run <code>npm run demo</code> to try it yourself.</em></p>
 </div>
 
 ---
 
 ## How It Works
 
-- **Zero marketplace credentials on your server:** A lightweight Chrome and Edge Manifest V3 companion extension reads your live **Amazon Cart**, **Saved for Later**, **eBay Watchlist**, and **eBay search results** inside your browser and sends structured snapshots over Bearer-authenticated HTTPS.
-- **Real landed price math:** Scores items on **effective landed price** (`listed price - clippable coupon + shipping`) instead of inflated strike-through MSRP claims.
-- **Full-lifetime Amazon price charts (`$0/mo`):** Proxies Keepa price history graphs (`All-Time`, `1 Year`, `90 Days`) matched to dark and light themes alongside local SQLite snapshots.
-- **eBay Canada Deal Hunts:** Search any product with required code words, junk-word exclusions (`box only`, `for parts`, `broken`), and **Canada Only** seller/shipping filters (`LH_PrefLoc=1` / `itemLocationCountry:CA`) to calculate live Canada Market Median pricing and spot underpriced Buy It Now or auction listings.
-- **Keyword Deal Radar:** Polls RedFlagDeals Hot Deals and CamelCamelCamel Top Drops against custom include/exclude keyword rules with price caps and minimum community score filters.
-- **Anti-mediocre Discord alerts:** Defaults to **Strict (Steals Only)** with rich embeds, custom quiet hours, and a 7-day cooldown per item unless the price drops an additional 5% or `$5`.
-- **Parallel Amazon vs. eBay Canada comparison:** Every Amazon Cart and Saved for Later item automatically gets a clean parallel eBay Canada search with Canadian province tax rates (all 13 provinces/territories + Custom %), parsed import/customs fees, working-condition defaults (excluding parts/broken/box-only), a 1-click extension Queue Sweep, and strict **eBay Steal** Discord alerts when eBay beats Amazon all-in AND normal baseline value.
-- **Built-in MCP server (22 tools):** Exposes items, target prices, refreshes, Amazon vs eBay comparisons, eBay Canada Hunts, Deal Radar rules, and Discord alerts over Streamable HTTP (`/mcp`) and local stdio (`vantage mcp`), plus scriptable CLI commands (`vantage compare list|get|scan --json`).
-- **Multi-region ready:** Supports `CA` (`amazon.ca` / `ebay.ca`), `US` (`amazon.com` / `ebay.com`), `UK` (`amazon.co.uk` / `ebay.co.uk`), `DE`, and `FR`.
+- **What you really pay:** prices count coupons and shipping, never the crossed-out list price. Each item gets a score from 0 to 100, with the reasons in plain words.
+- **Honest about age:** every price shows when it was last confirmed. When a shop refuses the server, Vantage says so, keeps the last price, and sends no alert for a price more than three days old.
+- **Browser extension:** your cart, Saved for later and Watchlist update when you open them. You can also let it check your cart in the background, every 6, 12 or 24 hours.
+- **Amazon against eBay:** each Amazon item gets a matching eBay search. Vantage compares totals with tax, shipping and import costs, and throws out parts, accessories and look-alikes.
+- **eBay hunts:** name a product, and Vantage learns what it usually sells for on eBay and points out the offers well below that.
+- **Deal radar:** follow words on RedFlagDeals and CamelCamelCamel, with a highest price and words to leave out.
+- **Discord alerts that stay rare:** by default only for real steals or your own target price, with quiet hours and a waiting time per item.
+- **Long price history:** your own readings, plus Keepa charts for the full life of an Amazon product.
+- **Open to scripts and agents:** everything is also available through the [command line](#command-line), the [HTTP API](#http-api) and an [MCP server](#mcp-server-ai-agent-integration).
+- **Shops:** Amazon and eBay in Canada, the United States, the United Kingdom, Germany and France. Canadian sales tax for every province is built in.
 
 ```text
-+--------------------------------------+     HTTPS + Bearer Token     +---------------------------------------+
-| Chrome / Edge MV3 Extension          | ---------------------------> | Vantage Server (Docker / Node 24)     |
-| - Reads Amazon Cart & Saved          |                              | - React 19 Carbon Bento Dashboard     |
-| - Reads eBay Watchlist & .ca Search  |                              | - SQLite (WAL) Price & Hunt History   |
-| - 1-click "Track This Page"          |                              | - Keepa Lifetime Graph Cache Proxy    |
-+--------------------------------------+                              | - Scoring Engine + Keyword Radar      |
-                                                                      | - Streamable HTTP & Stdio MCP (/mcp)  |
-                                                                      +-------------------+-------------------+
-                                                                                          |
-                                                                                          v
-                                                                               Rich Discord Webhook Embeds
+ Your browser                                Your server
++---------------------------+   HTTPS and   +---------------------------------+
+| Vantage Companion         |   a token     | Vantage (Docker, Node 24)       |
+| reads your cart, saved    | ------------> | web app, API, MCP               |
+| items, Watchlist and      |               | prices and scores in SQLite     |
+| eBay search results       |               | price checks, radar, hunts      |
++---------------------------+               +----------------+----------------+
+                                                             |
+                                                             v
+                                                       Discord alerts
 ```
 
 ---
 
 ## Interface Tour
 
-| Cart & Watchlist + Lifetime Keepa History | eBay Canada Deal Hunts |
+| One item, its history and its alerts | Amazon against eBay |
 | :---: | :---: |
-| <img src="docs/screenshots/cart-watchlist.png" alt="Cart and Watchlist Master-Detail view with full-lifetime Keepa price history chart" /> | <img src="docs/screenshots/ebay-hunts.png" alt="eBay Canada Hunts view with Canada Market Median and ranked Steal listings" /> |
-| *Master-Detail inspector with landed coupon math and All-Time / 1Y / 90D Keepa charts.* | *Code-word product hunts filtered to Canada sellers with instant Market Median scoring.* |
+| <img src="docs/screenshots/item.png" alt="Item page with price, score, price history chart and alert settings" /> | <img src="docs/screenshots/compare.png" alt="Comparison page with price, shipping and tax on Amazon and eBay side by side, and matching offers" /> |
+| *Price history, usual price, target price and quiet time in one place.* | *Price, shipping, tax and total side by side, with the matching offers.* |
 
-<div align="center">
-  <img src="docs/screenshots/deal-radar.png" alt="Deal Radar view with keyword rules and RedFlagDeals / CamelCamelCamel Top Drops feed" width="840" />
-  <p><em>Keyword Deal Radar matching RedFlagDeals Hot Deals and CamelCamelCamel Top Drops with one-click item tracking.</em></p>
-</div>
+| eBay hunts | On a phone |
+| :---: | :---: |
+| <img src="docs/screenshots/hunts.png" alt="An eBay hunt with the usual price and ranked offers" /> | <img src="docs/screenshots/phone.png" alt="The overview, an item and a comparison on a phone" /> |
+| *The usual price on eBay and the offers below it.* | *Every page works on a small screen, dark or light.* |
 
 ---
 
 ## Quick Start (Docker)
 
-1. Save [`compose.yaml`](compose.yaml) (or pull `ghcr.io/jhinxdev/vantage:latest`):
+1. Save [`compose.yaml`](compose.yaml):
 
 ```yaml
 services:
@@ -99,46 +101,55 @@ services:
       - "4720:4720"
 ```
 
-2. Start the container and open `http://localhost:4720` (or place it behind your HTTPS reverse proxy):
+2. Start it and open `http://localhost:4720`, or put it behind your HTTPS reverse proxy:
 
 ```sh
 docker compose up -d
 ```
 
-3. Open **Alerts & Discord** to save your Discord webhook URL and send a test embed.
-4. Open **Extension & Sync** to generate an API token and download the companion browser extension ZIP (`/api/extension/download` or from [GitHub Releases](https://github.com/JhinxDev/vantage/releases)).
+3. Open **Settings**, **Alerts**, paste your Discord webhook and send a test.
+4. Open **Settings**, **Browser extension**, and follow the three steps there.
+
+> [!IMPORTANT]
+> Vantage has no login. Keep it on your home network, or put it behind a reverse proxy that asks for one.
+
+Before an update changes the database, Vantage saves a copy in `data/backups/`. To go back to an older version, stop Vantage and put that copy in place of `vantage.sqlite` first. Remove `vantage.sqlite-wal` and `vantage.sqlite-shm` as well.
 
 ---
 
 ## Companion Extension Setup (Chrome & Edge)
 
-1. Download `vantage-extension.zip` from **Extension & Sync** inside your Vantage dashboard (or from [GitHub Releases](https://github.com/JhinxDev/vantage/releases)) and unzip it, or point directly to `extension/` from a local clone.
-2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked**.
-3. Open the **Vantage** toolbar popup, enter your Server URL (for example `https://deals.example.com` or `http://localhost:4720`) and the API Token generated in **Extension & Sync**, then click **Save & Test**.
-4. Visit your **Amazon Cart**, **eBay Watchlist**, or launch any **Research on eBay.ca** hunt link from the dashboard to sync live snapshots automatically.
+1. Download it from **Settings**, **Browser extension** (or `vantage-extension.zip` from [GitHub Releases](https://github.com/JhinxDev/vantage/releases)) and unpack it into a folder that can stay there.
+2. Open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, press **Load unpacked** and pick that folder.
+3. Create a token in Vantage, open the extension, enter the address and the token under **Connection**, and press **Save and connect**. The browser asks once whether the extension may reach your server.
+4. Open your Amazon cart or eBay Watchlist. The prices show up in Vantage.
+
+To keep prices current without thinking about it, set **Check my cart in the background**. It is off until you choose how often. It opens your cart in a background tab, reads it and closes the tab. If Amazon asks for a sign-in or shows a robot check, it stops and leaves that to you.
+
+To update, unpack the new version over the old folder and press **Reload** on the extension's card. Vantage tells you when a newer one is ready.
 
 ---
 
 ## Deal Scoring & Alert Presets
 
-Every tracked item receives an explainable **0 to 100 Deal Score** based on proximity to All-Time Low, drop depth below its 90-day median landed price, active clippable coupons, and eBay auctions ending soon below typical market value.
+The score adds up how close the price is to the lowest one, how far it is below the usual price of the last 90 days, coupons, your target price, and eBay auctions that end soon. A few days of own readings count less than a long history, and Vantage only calls something an all-time low when long-term data says so.
 
-| Preset | When Discord Alerts Fire |
+| Send alerts for | When |
 | --- | --- |
-| **Strict (Steals Only)** *(default)* | Deal Score >= 80/100 (or your custom target price hit). Shallow All-Time Lows and minor drops below 80/100 are ignored. |
-| **Strong Deals** | Deal Score >= 65/100 (or your custom target price hit) |
-| **Target Price Only** | Only when landed price drops at or below your custom target price |
-| **Muted** | Records price history silently without sending Discord webhooks |
+| **Only real steals** *(default)* | Score of 80 or more, or your target price is reached |
+| **Strong deals too** | Score of 65 or more, or your target price is reached |
+| **Only my target price** | The price is at or below your target |
+| **Nothing** | Never. The price history is still kept |
 
-To avoid alert fatigue, Vantage enforces a **7-day cooldown** per item (configurable in **Alerts & Discord**), bypassed only if the price drops an additional **5% or $5** lower than the previous alert.
+Choose this for everything in **Settings**, or per item. After an alert an item stays quiet for 7 days, unless the price falls by another 5% or $5.
 
 ---
 
 ## MCP Server (AI Agent Integration)
 
-Vantage ships a zero-dependency **Model Context Protocol (MCP)** server so coding agents and desktop assistants (Antigravity, Claude, Codex, Cursor) can inspect items, configure target prices, create eBay Canada Hunts, scan Deal Radar feeds, and check Discord delivery logs.
+Vantage has a built-in [Model Context Protocol](https://modelcontextprotocol.io) server, so assistants such as Claude, Codex, Cursor and Antigravity can read prices, set targets, run comparisons and look at alerts.
 
-### Option A: Streamable HTTP (`/mcp`)
+### Option A: Over HTTP
 
 ```json
 {
@@ -150,9 +161,9 @@ Vantage ships a zero-dependency **Model Context Protocol (MCP)** server so codin
 }
 ```
 
-Set `VANTAGE_MCP_REQUIRE_AUTH=true` on the server if you want `/mcp` requests to require `Authorization: Bearer vtg_...` when exposed outside a private network.
+Set `VANTAGE_MCP_REQUIRE_AUTH=true` if `/mcp` should ask for your API token.
 
-### Option B: Stdio (`vantage mcp` / Remote Proxy)
+### Option B: Over stdio
 
 ```json
 {
@@ -165,11 +176,57 @@ Set `VANTAGE_MCP_REQUIRE_AUTH=true` on the server if you want `/mcp` requests to
 }
 ```
 
-Omit `--url` to operate directly against your local `VANTAGE_DATA_DIR` SQLite database (`npm run mcp`).
+Without `--url` it works directly on the database in `VANTAGE_DATA_DIR`.
 
-### Exposed MCP Tools (22)
+### Exposed MCP Tools (23)
 
-`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_list_comparisons` · `vantage_get_comparison` · `vantage_update_comparison` · `vantage_scan_comparisons` · `vantage_list_ebay_hunts` · `vantage_create_ebay_hunt` · `vantage_get_ebay_hunt` · `vantage_research_ebay_hunt` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
+`vantage_overview` · `vantage_list_items` · `vantage_get_item` · `vantage_track_url` · `vantage_update_item` · `vantage_refresh_item` · `vantage_refresh_all` · `vantage_job_status` · `vantage_list_comparisons` · `vantage_get_comparison` · `vantage_update_comparison` · `vantage_scan_comparisons` · `vantage_list_ebay_hunts` · `vantage_create_ebay_hunt` · `vantage_get_ebay_hunt` · `vantage_research_ebay_hunt` · `vantage_list_radar_rules` · `vantage_create_radar_rule` · `vantage_scan_radar` · `vantage_list_radar_deals` · `vantage_triage_radar_deal` · `vantage_list_alerts` · `vantage_list_sync_events`
+
+Checks and scans wait up to 45 seconds. If one is still running after that, ask `vantage_job_status`.
+
+---
+
+## Command Line
+
+Run `docker exec vantage node dist/server/cli.js <command>` with the container above, or `node dist/server/cli.js <command>` in a built copy of this repository.
+
+| Command | What it does |
+| --- | --- |
+| `serve [--host h] [--port n]` | Start the web server (default) |
+| `mcp` | MCP server on stdin and stdout |
+| `overview` | Counts, cart total, price age, steals |
+| `items [--bucket b] [--status s] [--search text]` | List items |
+| `item <id>` | One item with history and alerts |
+| `track <url> [--target n]` | Follow a product |
+| `set <id> [--target n\|none] [--sensitivity s\|none] [--status s] [--snooze days\|none]` | Change an item |
+| `refresh [id]` | Check one price, or all |
+| `compare [id] [--deals-only]`, `compare scan [id] [--all]` | Amazon against eBay |
+| `radar`, `radar-scan` | Rules and deals, or scan now |
+| `hunts [id]`, `alerts [--item id]`, `events`, `jobs`, `settings` | Read the rest |
+| `help`, `--version` | Usage and version |
+
+`--json` prints the raw answer. `--url` (or `VANTAGE_URL`) talks to a running server, with `--token` (or `VANTAGE_API_TOKEN`). Without it, commands use the local database (`--data-dir`). Exit codes: 0 done, 1 failed, 2 wrong usage.
+
+---
+
+## HTTP API
+
+JSON in and out. Errors are `{ "error", "code" }`, with the code `bad_request`, `unauthorized`, `forbidden`, `not_found`, `too_large` or `internal`. Requests are limited to 2 MB, and changes sent by other websites are refused.
+
+| Route | Notes |
+| --- | --- |
+| `GET /api/health` | 503 when the database does not answer |
+| `GET /api/overview`, `GET /api/jobs` | Dashboard data, and the latest long jobs |
+| `GET, POST /api/items` | The list takes `bucket`, `status`, `tier`, `q` and `include=trend` |
+| `GET, PATCH, DELETE /api/items/:id` | Also `POST .../refresh` and `GET .../history-chart` |
+| `GET /api/alerts` | `limit` (1 to 200), `status`, `itemId`. Also `POST /api/alerts/test` |
+| `POST /api/sync/refresh-all`, `/api/compare/scan-all`, `/api/radar/scan` | Answer 202 with a job. `?wait=1` waits for the result |
+| `/api/radar/rules`, `/api/radar/deals` | Manage rules, sort out deals |
+| `/api/hunts/ebay`, `/api/compare` | eBay hunts and comparisons |
+| `GET, PUT /api/settings`, `POST /api/settings/token` | Settings and the API token |
+| `/api/sync/verify`, `/amazon`, `/ebay`, `/events` | Extension sync and history |
+| `GET /api/extension/download` | The extension as a zip file |
+| `POST /mcp` | MCP over Streamable HTTP |
 
 ---
 
@@ -185,29 +242,36 @@ Omit `--url` to operate directly against your local `VANTAGE_DATA_DIR` SQLite da
 | `VANTAGE_TAX_PROVINCE` | `ON` | Default Canadian province tax preset (`QC`, `ON`, `BC`, `AB`, etc. or `CUSTOM`) |
 | `VANTAGE_CHECK_INTERVAL_MINUTES` | `240` | Background price refresh cadence in minutes |
 | `VANTAGE_RADAR_INTERVAL_MINUTES` | `45` | Keyword Deal Radar and eBay API Hunt scan cadence in minutes |
+| `VANTAGE_LOG_RETENTION_DAYS` | `365` | Days to keep sync events and alert history (`0` keeps all). Prices are always kept |
 | `VANTAGE_MCP_REQUIRE_AUTH` | `false` | Require `Bearer` API token on `/mcp` requests when `true` |
 | `VANTAGE_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
 | `TZ` | `UTC` | Container timezone used for quiet hours and logs |
 | `EBAY_CLIENT_ID` | *(optional)* | Optional eBay Browse API client ID for 24/7 background eBay Canada Hunts |
 | `EBAY_CLIENT_SECRET` | *(optional)* | Optional eBay Browse API client secret |
+| `VANTAGE_URL` | *(empty)* | Running server for the command line and `mcp` |
+| `VANTAGE_API_TOKEN` | *(empty)* | Token sent to that server |
 
 ---
 
 ## Local Development
 
-Node.js 24+ and npm 10+ are required (`node:sqlite` and `node:test` are built in):
+Node.js 24 or newer is required, because `node:sqlite` and `node:test` are built in:
 
 ```sh
 git clone https://github.com/JhinxDev/vantage.git
 cd vantage
 npm install
+npm run demo        # the app with made-up products, on port 4730
 npm run typecheck
-npm test
+npm test            # server, API, command line and extension
+npm run test:ui     # every page and function in a real browser
 npm run build
 npm start
 ```
 
-Read [Contributing](CONTRIBUTING.md), [Security Policy](SECURITY.md), and the [Changelog](CHANGELOG.md) for development checks and release details.
+The browser tests need Chromium once: `npx playwright install chromium`.
+
+Read [Contributing](CONTRIBUTING.md), [Security Policy](SECURITY.md), [Design](DESIGN.md) and the [Changelog](CHANGELOG.md) for the details.
 
 ## License
 

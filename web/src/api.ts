@@ -12,9 +12,10 @@ import type {
   EbayHunt,
   EbayHuntListing,
   ItemBucket,
+  ItemDetail,
   ItemStatus,
+  JobState,
   OverviewData,
-  PriceSnapshot,
   RadarDeal,
   RadarRule,
   RegionCode,
@@ -24,35 +25,57 @@ import type {
   TrackedItem,
 } from "./types";
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const data = await res.json().catch(() => ({}));
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: init?.body ? { "content-type": "application/json" } : undefined,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError("Vantage cannot be reached. Check that the server is running.", 0);
+  }
+  const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const message = data && typeof data.error === "string" ? data.error : `The server answered with ${res.status}.`;
+    throw new ApiError(message, res.status);
   }
   return data as T;
+}
+
+export interface JobStart {
+  ok: boolean;
+  job: JobState;
+  alreadyRunning: boolean;
 }
 
 export const api = {
   health: () => request<{ status: string; version: string; revision: string; uptimeSec: number }>("/api/health"),
   overview: () => request<OverviewData>("/api/overview"),
 
-  listItems: (params?: { bucket?: ItemBucket | "all"; status?: ItemStatus | "all"; q?: string }) => {
+  jobs: () => request<{ jobs: JobState[] }>("/api/jobs"),
+
+  listItems: (params?: { bucket?: ItemBucket | "all"; status?: ItemStatus | "all"; q?: string; trend?: boolean }) => {
     const sp = new URLSearchParams();
+    if (params?.trend) sp.set("include", "trend");
     if (params?.bucket) sp.set("bucket", params.bucket);
     if (params?.status) sp.set("status", params.status);
     if (params?.q) sp.set("q", params.q);
     return request<{ items: TrackedItem[] }>(`/api/items?${sp.toString()}`);
   },
 
-  getItemDetail: (id: number) =>
-    request<{ item: TrackedItem; snapshots: PriceSnapshot[]; alerts: AlertLog[] }>(`/api/items/${id}`),
+  getItemDetail: (id: number) => request<ItemDetail>(`/api/items/${id}`),
 
   addItem: (payload: { url: string; bucket?: ItemBucket; targetPrice?: number | null }) =>
     request<{ item: TrackedItem }>("/api/items", {
@@ -85,10 +108,7 @@ export const api = {
   deleteItem: (id: number) =>
     request<{ deleted: boolean }>(`/api/items/${id}`, { method: "DELETE" }),
 
-  refreshAll: () =>
-    request<{ checked: number; throttled: number; alertsSent: number }>("/api/sync/refresh-all", {
-      method: "POST",
-    }),
+  refreshAll: () => request<JobStart>("/api/sync/refresh-all", { method: "POST" }),
 
   listSyncEvents: () => request<{ events: SyncEvent[] }>("/api/sync/events"),
 
@@ -120,11 +140,7 @@ export const api = {
   listRadarDeals: (status: "new" | "tracked" | "dismissed" | "all" = "new") =>
     request<{ deals: RadarDeal[] }>(`/api/radar/deals?status=${status}`),
 
-  scanRadar: () =>
-    request<{ candidatesScanned: number; matchedDeals: number; newDeals: number; alertsSent: number }>(
-      "/api/radar/scan",
-      { method: "POST" },
-    ),
+  scanRadar: () => request<JobStart>("/api/radar/scan", { method: "POST" }),
 
   patchRadarDeal: (id: number, status: "tracked" | "dismissed" | "new") =>
     request<{ deal: RadarDeal; trackedItem: TrackedItem | null }>(`/api/radar/deals/${id}`, {
@@ -132,8 +148,8 @@ export const api = {
       body: JSON.stringify({ status }),
     }),
 
-  listAlerts: (status: "all" | "sent" | "suppressed" | "failed" = "all") =>
-    request<{ alerts: AlertLog[] }>(`/api/alerts?status=${status}`),
+  listAlerts: (status: "all" | "sent" | "suppressed" | "failed" = "all", limit = 100) =>
+    request<{ alerts: AlertLog[] }>(`/api/alerts?status=${status}&limit=${limit}`),
 
   sendTestAlert: (webhookUrl?: string) =>
     request<{ ok: boolean }>("/api/alerts/test", {
@@ -307,13 +323,14 @@ export const api = {
       error?: string;
     }>(`/api/compare/${amazonItemId}/scan`, { method: "POST" }),
 
+  /** Without an eBay key the server cannot search itself: the answer is `extension_research` and carries no job. */
   scanAllComparisons: () =>
     request<{
       ok: boolean;
       mode: "ebay_api" | "extension_research";
-      scanned: number;
-      alertsSent: number;
       queueLength: number;
+      job?: JobState;
+      alreadyRunning?: boolean;
     }>("/api/compare/scan-all", { method: "POST" }),
 
   patchComparisonMatch: (matchId: number, status: "active" | "tracked" | "dismissed") =>

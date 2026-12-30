@@ -7,42 +7,96 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <main class="popup">
-      <header class="header">
-        <div class="brand">
-          <img src="icons/icon-48.png" alt="Vantage" class="brand-icon" />
-          <div>
-            <h1>Vantage</h1>
-            <p class="subtitle">Cart &amp; Watchlist Sync</p>
-          </div>
-        </div>
-        <span id="status-pill" class="pill pill-muted">Not connected</span>
-      </header>
+    <header class="top">
+      <img src="icons/icon-48.png" alt="" width="28" height="28" />
+      <div>
+        <h1>Vantage</h1>
+        <p id="conn-state" class="conn" data-tone="muted" role="status">Checking the server</p>
+      </div>
+    </header>
 
-      <section class="card">
-        <label class="field">
-          <span>Server URL</span>
-          <input id="server-url" type="url" placeholder="https://deals.example.com" />
-        </label>
-        <label class="field">
-          <span>API Token</span>
-          <input id="api-token" type="password" placeholder="vtg_..." />
-        </label>
-        <div class="row">
-          <button id="save-btn" class="btn btn-primary" type="button">Save &amp; Test</button>
-          <button id="sync-btn" class="btn btn-secondary" type="button">Sync Current Tab</button>
-        </div>
-        <button id="sweep-btn" class="btn btn-secondary btn-full" type="button">Sweep Amazon vs eBay</button>
-        <p id="sweep-status" class="sweep-status"></p>
+    <div id="notice" class="notice" role="alert" hidden>
+      <p id="notice-text"></p>
+      <button id="notice-btn" type="button" class="btn">Try again</button>
+    </div>
+
+    <main id="main" hidden>
+      <section aria-labelledby="sync-heading">
+        <h2 id="sync-heading" class="visually-hidden">Last sync</h2>
+        <p id="sync-headline" class="headline"></p>
+        <p id="sync-detail" class="hint"></p>
+        <p id="sync-error" class="hint" data-tone="danger" hidden></p>
+        <button id="tab-btn" type="button" class="btn btn-primary" aria-describedby="tab-reason" disabled>
+          Sync this page
+        </button>
+        <p id="tab-reason" class="hint"></p>
+        <p id="tab-feedback" class="hint" role="status"></p>
       </section>
 
-      <section class="card status-card">
-        <div class="status-title">Last Sync</div>
-        <p id="last-sync-text" class="status-body">No sync recorded yet.</p>
+      <section id="cart-section" aria-labelledby="cart-heading">
+        <h2 id="cart-heading">Cart</h2>
+        <button id="check-btn" type="button" class="btn" aria-describedby="check-note">Check my cart now</button>
+        <button id="open-cart-btn" type="button" class="btn" aria-describedby="check-note" hidden>Open my cart</button>
+        <p id="check-note" class="hint" role="status"></p>
+        <div class="field-row">
+          <label for="interval">Check my cart in the background</label>
+          <select id="interval">
+            <option value="0">Off</option>
+            <option value="6">Every 6 hours</option>
+            <option value="12">Every 12 hours</option>
+            <option value="24">Once a day</option>
+          </select>
+        </div>
+        <label class="check">
+          <input id="compare-too" type="checkbox" />
+          Compare with eBay too
+        </label>
+        <div id="market-row" class="field-row" hidden>
+          <label for="market">Your Amazon</label>
+          <select id="market">
+            <option value="">Choose one</option>
+            <option value="CA">amazon.ca</option>
+            <option value="US">amazon.com</option>
+            <option value="UK">amazon.co.uk</option>
+            <option value="DE">amazon.de</option>
+            <option value="FR">amazon.fr</option>
+          </select>
+        </div>
       </section>
 
-      <p id="feedback" class="feedback" role="status"></p>
+      <section id="compare-section" aria-labelledby="compare-heading">
+        <h2 id="compare-heading">Amazon vs eBay</h2>
+        <button id="compare-btn" type="button" class="btn">Compare with eBay</button>
+        <button id="stop-btn" type="button" class="btn" hidden>Stop</button>
+        <progress id="compare-progress" max="1" value="0" aria-label="Comparison progress" hidden></progress>
+        <p id="compare-text" class="hint" role="status"></p>
+      </section>
     </main>
+
+    <details id="connection">
+      <summary>Connection</summary>
+      <form id="connect-form" novalidate>
+        <p class="hint">Find the token in Vantage, Settings, Browser extension.</p>
+        <label for="server-url">Server address</label>
+        <input
+          id="server-url"
+          type="text"
+          inputmode="url"
+          spellcheck="false"
+          autocapitalize="off"
+          placeholder="https://deals.example.com"
+        />
+        <label for="api-token">Token</label>
+        <input id="api-token" type="password" autocomplete="off" spellcheck="false" />
+        <button id="save-btn" type="submit" class="btn btn-primary">Save and connect</button>
+        <p id="form-feedback" class="hint" role="status"></p>
+        <a id="open-app" target="_blank" rel="noreferrer" hidden>Open Vantage</a>
+      </form>
+    </details>
+
+    <script src="lib/parsers.js"></script>
+    <script src="lib/background-core.js"></script>
+    <script src="lib/popup-view.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

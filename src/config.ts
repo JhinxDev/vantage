@@ -79,7 +79,12 @@ function parseIntEnv(value: string | undefined, fallback: number, min: number, m
   return parsed;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): VantageConfig {
+export interface LoadedConfig extends VantageConfig {
+  /** Days that sync events and alert logs are kept. 0 keeps everything. */
+  logRetentionDays: number;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): LoadedConfig {
   const defaultRegion = normalizeRegion(env.VANTAGE_DEFAULT_REGION, "CA");
   const regionDefaults = getRegionConfig(defaultRegion);
   const rawLog = String(env.VANTAGE_LOG_LEVEL ?? "info").trim().toLowerCase();
@@ -111,5 +116,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): VantageConfig 
     defaultTaxProvince,
     ebayClientId: env.EBAY_CLIENT_ID?.trim() || undefined,
     ebayClientSecret: env.EBAY_CLIENT_SECRET?.trim() || undefined,
+    logRetentionDays: parseIntEnv(env.VANTAGE_LOG_RETENTION_DAYS, 365, 0, 36_500),
   };
 }

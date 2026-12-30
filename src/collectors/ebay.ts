@@ -167,7 +167,8 @@ export function parseEbayItemHtml(html: string): EbayItemCheckResult {
     status: "ok",
     title: title ? sanitizeProductTitle(title) : null,
     imageUrl: sanitizeImageUrl(imageUrl),
-    listedPrice,
+    // Zero is no price.
+    listedPrice: listedPrice || null,
     shippingCost,
     inStock,
     listingType,
@@ -189,7 +190,7 @@ export async function fetchEbayItem(
       headers: EBAY_HEADERS,
       signal: AbortSignal.timeout(12000),
     });
-    if (res.status === 429 || res.status === 503) {
+    if (res.status === 403 || res.status === 429 || res.status === 503) {
       return {
         status: "throttled",
         title: null,

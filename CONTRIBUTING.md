@@ -28,8 +28,11 @@ Before opening a pull request, run all repository checks:
 ```sh
 npm run typecheck
 npm test
+npm run test:ui
 npm run build
 ```
+
+`npm run test:ui` opens the built app with made-up products in Chromium and uses every page and function. Install the browser once with `npx playwright install chromium`. `npm run demo` starts the same app for you to look at.
 
 `npm test` includes `tests/hygiene.test.ts`, which verifies that no private LAN IP addresses, personal domains, webhook URLs, or secrets are committed anywhere in the repository.
 

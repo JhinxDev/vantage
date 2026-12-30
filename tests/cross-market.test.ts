@@ -306,8 +306,10 @@ test("end-to-end /api/compare lifecycle: auto-link, ingest, Discord alert, coold
     }).then((r) => r.json());
     assert.equal(dismissRes.link.winner, "amazon");
 
-    // 6. MCP exposes 22 tools including comparisons
-    assert.equal(VANTAGE_MCP_TOOLS.length, 22);
+    // 6. MCP exposes the comparison tools
+    for (const name of ["vantage_list_comparisons", "vantage_get_comparison", "vantage_scan_comparisons"]) {
+      assert.ok(VANTAGE_MCP_TOOLS.some((t) => t.name === name), name);
+    }
     const overview = await fetch(`${baseUrl}/api/overview`).then((r) => r.json());
     assert.equal(overview.counts.crossMarketLinked, 1);
 
