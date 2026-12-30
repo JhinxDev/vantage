@@ -87,7 +87,7 @@ export async function fetchCamelBaseline(
   try {
     const res = await fetchImpl(url, {
       headers: DEFAULT_HEADERS,
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
       return {

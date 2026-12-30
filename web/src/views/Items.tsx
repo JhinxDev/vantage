@@ -276,16 +276,15 @@ function Summary({ item }: { item: TrackedItem }) {
   const patch = useAction((payload: Parameters<typeof api.patchItem>[1]) => api.patchItem(item.id, payload));
   const remove = useAction(() => api.deleteItem(item.id), "Item and its price history deleted.");
 
-  function move(status: ItemStatus, text: string) {
-    const before = item.status;
-    patch.mutate(
-      { status },
-      {
-        onSuccess: () =>
-          toast(text, { action: { label: "Undo", run: () => void patch.mutate({ status: before }) } }),
-      },
-    );
-  }
+  // The message comes from the action itself: this page may be gone by the time the answer is in.
+  const moveTo = useAction(
+    ({ status }: { status: ItemStatus; text: string; before: ItemStatus }) => api.patchItem(item.id, { status }),
+    (_, { text, before }) => {
+      toast(text, { action: { label: "Undo", run: () => patch.mutate({ status: before }) } });
+      return null;
+    },
+  );
+  const move = (status: ItemStatus, text: string) => moveTo.mutate({ status, text, before: item.status });
 
   const moved = item.previousPrice !== null && item.effectivePrice !== null;
   const extras = [

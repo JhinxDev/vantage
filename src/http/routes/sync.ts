@@ -123,6 +123,9 @@ function ebayRow(raw: Input, region: RegionCode): UpsertTrackedItemInput | null 
   };
 }
 
+/** The extension waits 20 seconds for its answer. What is not looked up in time is asked at the next sync. */
+const HISTORY_TIME_MS = 5_000;
+
 const present = <T>(value: T | null): value is T => value !== null;
 
 export function syncRoutes(router: AppRouter): void {
@@ -151,7 +154,7 @@ export function syncRoutes(router: AppRouter): void {
       const rawCart = rowList(body, "cart");
       const rawSaved = rowList(body, "savedForLater");
       const complete = completeLists(body);
-      const archiveMissing = optionalBoolean(body, "archiveMissing") ?? true;
+      const archiveMissing = optionalBoolean(body, "archiveMissing");
 
       const lists = [
         {
@@ -177,14 +180,15 @@ export function syncRoutes(router: AppRouter): void {
       for (const list of lists) {
         if (!list.sync) continue;
         const inputs = list.rows.map((row) => amazonRow(row, list.bucket, region)).filter(present);
-        // Rows that are all unreadable say nothing about what left the list. Without `complete`
-        // an empty list may only be a page that had not loaded, so it archives nothing.
+        // Only a list known to be whole archives what it lacks. Extensions before 0.6.0 do not say
+        // and may send half a page. Rows that are all unreadable say nothing about what left the list.
         const trusted =
           list.complete === undefined
-            ? inputs.length > 0
-            : list.complete && (inputs.length > 0 || list.rows.length === 0);
-        const result = db.syncBucketItems("amazon", list.bucket, inputs, archiveMissing && trusted, {
+            ? archiveMissing === true && inputs.length > 0
+            : archiveMissing !== false && list.complete && (inputs.length > 0 || list.rows.length === 0);
+        const result = db.syncBucketItems("amazon", list.bucket, inputs, trusted, {
           confirmedEmpty: list.complete === true && list.rows.length === 0,
+          region,
         });
         added += result.added;
         updated += result.updated;
@@ -193,9 +197,10 @@ export function syncRoutes(router: AppRouter): void {
       }
 
       // Ensure parallel eBay Canada links, bootstrap baselines, and evaluate alerts
+      const historyUntil = Date.now() + HISTORY_TIME_MS;
       for (const item of touched) {
         db.ensureCrossMarketLink(item.id);
-        const withBaseline = await scheduler.bootstrapBaseline(item);
+        const withBaseline = Date.now() < historyUntil ? await scheduler.bootstrapBaseline(item) : item;
         if (await scheduler.evaluateAndNotifyItem(withBaseline)) alertsSent += 1;
       }
 
@@ -231,6 +236,7 @@ export function syncRoutes(router: AppRouter): void {
       const archive =
         inputs.length > 0 ? (archiveMissing ?? true) : rows.length === 0 && archiveMissing === true;
 
+      // eBay keeps one watchlist for all its sites, so it is not limited to one region.
       const result = db.syncBucketItems("ebay", "ebay_watchlist", inputs, archive, {
         confirmedEmpty: rows.length === 0 && archiveMissing === true,
       });

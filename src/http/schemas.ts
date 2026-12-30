@@ -80,8 +80,9 @@ export function parseNewItem(raw: Input): NewItemInput {
     couponDiscount: optionalNumber(body, "couponDiscount", { min: 0, max: 10_000_000 }),
     quantity: optionalNumber(body, "quantity", { min: 1, max: 10_000, integer: true }),
     shippingCost: body.shippingCost === undefined ? undefined : scrapedFee(body.shippingCost),
-    inStock: optionalBoolean(body, "inStock") ?? true,
-    isPrime: optionalBoolean(body, "isPrime") ?? false,
+    // Left open when not given, so a pasted link never changes what is already known.
+    inStock: optionalBoolean(body, "inStock"),
+    isPrime: optionalBoolean(body, "isPrime"),
     listingType: optionalEnum(body, "listingType", ["fixed", "auction", "unknown"] as const),
     auctionEndsAt: nullableDate(body, "auctionEndsAt") ?? null,
   };

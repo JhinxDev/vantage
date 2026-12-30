@@ -1,3 +1,4 @@
+import { QUIET_HOURS_REASON } from "../scoring.js";
 import type { AlertLog, SyncEvent } from "../types.js";
 import { nowIso, type DbContext, type Row } from "./context.js";
 
@@ -171,6 +172,14 @@ export function listAlertLogs(ctx: DbContext, filters: AlertLogFilters = {}): Al
 }
 
 /** Drops old log rows. Price history is never touched. */
+export function isAlertHeld(ctx: DbContext, of: { itemId: number } | { radarDealId: number }): boolean {
+  const [column, id] = "itemId" in of ? ["item_id", of.itemId] : ["radar_deal_id", of.radarDealId];
+  const row = ctx
+    .prepare(`SELECT status, detail FROM alert_logs WHERE ${column} = ? ORDER BY last_seen_at DESC, id DESC LIMIT 1`)
+    .get(id) as Row | undefined;
+  return row?.status === "suppressed" && String(row.detail).startsWith(QUIET_HOURS_REASON);
+}
+
 export function pruneLogs(ctx: DbContext, retentionDays: number): { syncEvents: number; alertLogs: number } {
   if (!(retentionDays > 0)) return { syncEvents: 0, alertLogs: 0 };
   const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString();

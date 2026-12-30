@@ -12,7 +12,7 @@ import type {
 } from "../types.js";
 import { ensureCrossMarketLink, getCrossMarketLinkByAmazonId, recalculateCrossMarketLink } from "./comparisons.js";
 import { nowIso, positivePrice, type DbContext } from "./context.js";
-import { getItemByExternal, getItemById } from "./item-reads.js";
+import { getEbayItemOfAnyRegion, getItemByExternal, getItemById } from "./item-reads.js";
 import { recalculateItemScore } from "./scores.js";
 import { recordSnapshot } from "./snapshots.js";
 import { recordShopAnswer } from "./status.js";
@@ -43,7 +43,8 @@ export interface UpsertTrackedItemInput {
   camelAvg90d?: number | null;
   /**
    * What this write may do to an archived or purchased item. By default a check
-   * changes nothing and every other source brings back an archived item only.
+   * changes nothing and every other source brings back an archived item only,
+   * unless the user archived it.
    */
   reactivate?: "never" | "archived" | "always";
 }
@@ -57,9 +58,14 @@ function isAmazonList(bucket: ItemBucket): boolean {
 export function upsertItem(ctx: DbContext, input: UpsertTrackedItemInput): { item: TrackedItem; created: boolean } {
   return ctx.transaction(() => {
     const existing = getItemByExternal(ctx, input.marketplace, input.region, input.externalId);
-    return existing
-      ? { item: updateExisting(ctx, existing, input), created: false }
-      : { item: insertNew(ctx, input), created: true };
+    if (existing) return { item: updateExisting(ctx, existing, input), created: false };
+    const elsewhere = input.marketplace === "ebay" ? getEbayItemOfAnyRegion(ctx, input.externalId) : null;
+    if (elsewhere) {
+      // The same listing on another eBay site. Its price there is in another currency, so it is not taken.
+      const seen = { ...input, url: elsewhere.url, listedPrice: null };
+      return { item: updateExisting(ctx, elsewhere, seen), created: false };
+    }
+    return { item: insertNew(ctx, input), created: true };
   });
 }
 
@@ -132,6 +138,11 @@ function insertNew(ctx: DbContext, input: UpsertTrackedItemInput): TrackedItem {
   return scored;
 }
 
+function wasArchivedByUser(ctx: DbContext, itemId: number): boolean {
+  const row = ctx.prepare("SELECT archived_by_user AS yes FROM tracked_items WHERE id = ?").get(itemId);
+  return Number(row?.yes) === 1;
+}
+
 function updateExisting(ctx: DbContext, existing: TrackedItem, input: UpsertTrackedItemInput): TrackedItem {
   const now = nowIso();
 
@@ -152,11 +163,13 @@ function updateExisting(ctx: DbContext, existing: TrackedItem, input: UpsertTrac
   const keepTitle =
     !cleanedTitle || (PLACEHOLDER_TITLE.test(cleanedTitle) && !PLACEHOLDER_TITLE.test(existing.title));
   const storedImage = existing.imageUrl && !isPlaceholderImageUrl(existing.imageUrl) ? existing.imageUrl : null;
-  const bucket = existing.bucket === "amazon_cart" && input.bucket === "manual" ? existing.bucket : input.bucket;
+  // "manual" only says where a new item came from. A known one keeps its list.
+  const bucket = input.bucket === "manual" ? existing.bucket : input.bucket;
   const inStock = input.inStock ?? existing.inStock;
   const reactivate = input.reactivate ?? (input.snapshotSource === "live_check" ? "never" : "archived");
   const status: ItemStatus =
-    reactivate === "always" || (reactivate === "archived" && existing.status === "archived")
+    reactivate === "always" ||
+    (reactivate === "archived" && existing.status === "archived" && !wasArchivedByUser(ctx, existing.id))
       ? "active"
       : existing.status;
   const listingType =
@@ -180,7 +193,9 @@ function updateExisting(ctx: DbContext, existing: TrackedItem, input: UpsertTrac
          last_synced_at = COALESCE(?, last_synced_at),
          last_price_at = COALESCE(?, last_price_at),
          check_failures = CASE WHEN ? THEN 0 ELSE check_failures END,
-         status = ?, updated_at = ?
+         status = ?,
+         archived_by_user = CASE WHEN ? = 'active' THEN 0 ELSE archived_by_user END,
+         updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -206,6 +221,7 @@ function updateExisting(ctx: DbContext, existing: TrackedItem, input: UpsertTrac
       input.snapshotSource === "extension" ? now : null,
       confirmed ? now : null,
       confirmed ? 1 : 0,
+      status,
       status,
       now,
       existing.id,
@@ -287,7 +303,9 @@ export function patchItem(ctx: DbContext, itemId: number, patch: ItemPatch): Tra
     ctx
       .prepare(
         `UPDATE tracked_items SET
-           target_price = ?, sensitivity = ?, bucket = ?, status = ?, snoozed_until = ?,
+           target_price = ?, sensitivity = ?, bucket = ?, status = ?,
+           archived_by_user = CASE ? WHEN 'archived' THEN 1 WHEN 'unchanged' THEN archived_by_user ELSE 0 END,
+           snoozed_until = ?,
            dismissed_deal_at = ?, dismissed_deal_price = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -296,6 +314,7 @@ export function patchItem(ctx: DbContext, itemId: number, patch: ItemPatch): Tra
         patch.sensitivity !== undefined ? patch.sensitivity : existing.sensitivity,
         patch.bucket ?? existing.bucket,
         patch.status ?? existing.status,
+        patch.status ?? "unchanged",
         patch.snoozedUntil !== undefined ? patch.snoozedUntil : existing.snoozedUntil,
         dismissedAt,
         dismissedPrice,
@@ -354,6 +373,8 @@ export function deleteItem(ctx: DbContext, itemId: number): boolean {
 export interface SyncOptions {
   /** The shop itself says the list is empty, so an empty `inputs` may archive what was in it. */
   confirmedEmpty?: boolean;
+  /** The list belongs to this country's shop, so items of other countries cannot be missing from it. */
+  region?: RegionCode;
 }
 
 export function syncBucketItems(
@@ -378,15 +399,17 @@ export function syncBucketItems(
     // An empty list is far more often a page that did not load than an emptied cart.
     let archived = 0;
     if (archiveMissing && (inputs.length > 0 || options.confirmedEmpty === true)) {
-      const seen = JSON.stringify(inputs.map((input) => `${input.region}:${input.externalId}`));
+      const seen = JSON.stringify(syncedItems.map((item) => item.id));
+      const missing = `marketplace = ? AND bucket = ? AND region = COALESCE(?, region)
+        AND id NOT IN (SELECT value FROM json_each(?))`;
+      // It has left the shop's list too, so adding it there again brings it back here.
+      ctx
+        .prepare(`UPDATE tracked_items SET archived_by_user = 0 WHERE archived_by_user = 1 AND ${missing}`)
+        .run(marketplace, bucket, options.region ?? null, seen);
       archived = Number(
         ctx
-          .prepare(
-            `UPDATE tracked_items SET status = 'archived', updated_at = ?
-             WHERE marketplace = ? AND bucket = ? AND status = 'active'
-               AND region || ':' || external_id NOT IN (SELECT value FROM json_each(?))`,
-          )
-          .run(nowIso(), marketplace, bucket, seen).changes,
+          .prepare(`UPDATE tracked_items SET status = 'archived', updated_at = ? WHERE status = 'active' AND ${missing}`)
+          .run(nowIso(), marketplace, bucket, options.region ?? null, seen).changes,
       );
     }
     return { added, updated, archived, syncedItems };

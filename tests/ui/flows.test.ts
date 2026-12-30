@@ -163,6 +163,25 @@ test("an item can be tuned, bought, archived, brought back and deleted", async (
   await page.context().close();
 });
 
+test("archiving offers Undo even when the item leaves the page first", async () => {
+  const { page } = await open("/items");
+  // The list answers before the overview, so the archived item's page is gone when the action ends.
+  await page.route("**/api/overview", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await route.continue();
+  });
+  const active = async () => (await read("/api/items?status=active")).items.length;
+  const count = await active();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  await toast(page, "Archived.");
+  assert.equal(await active(), count - 1);
+  await page.getByRole("button", { name: "Undo" }).click();
+  for (let i = 0; i < 30 && (await active()) !== count; i += 1) await page.waitForTimeout(100);
+  assert.equal(await active(), count);
+  await page.context().close();
+});
+
 test("price history has ranges, exact values and a list", async () => {
   const { page } = await open("/items/1");
   await page.getByRole("button", { name: "30 days", exact: true }).first().click();

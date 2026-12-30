@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -476,6 +476,18 @@ test("a 0.5.2 database is backed up, upgraded in place and keeps every row", (t)
   const again = open();
   assert.deepEqual(dump(again.db), firstState);
   assert.equal(statSync(backupPath).mtimeMs, backupWritten);
+  again.close();
+
+  // Back to the old version, some use, and a second upgrade: the copy is the newer state.
+  for (const end of ["", "-wal", "-shm"]) rmSync(join(dir, `vantage.sqlite${end}`), { force: true });
+  copyFileSync(backupPath, join(dir, "vantage.sqlite"));
+  const older = new DatabaseSync(join(dir, "vantage.sqlite"));
+  older.exec("UPDATE tracked_items SET title = 'Changed since' WHERE id = 1");
+  older.close();
+  assert.equal(open().getItemById(1)!.title, "Changed since");
+  const second = new DatabaseSync(backupPath, { readOnly: true });
+  assert.equal((second.prepare("SELECT title FROM tracked_items WHERE id = 1").get() as { title: string }).title, "Changed since");
+  second.close();
 });
 
 test("nothing is changed when the backup cannot be written", (t) => {
@@ -582,11 +594,11 @@ test("a refused check moves the attempt time, never the price time", (t) => {
   assert.deepEqual(db.getFreshness().blockedMarketplaces, []);
 });
 
-test("a check leaves an item archived or purchased, a sync revives only an archived one", (t) => {
+test("a check leaves an item archived or purchased, a sync revives only what a sync archived", (t) => {
   const db = memoryDb(t);
-  const archived = db.upsertItem(input("SAMPLE0001")).item;
-  const purchased = db.upsertItem(input("SAMPLE0002")).item;
-  db.patchItem(archived.id, { status: "archived" });
+  db.syncBucketItems("amazon", "manual", [input("SAMPLE0001")], true);
+  const purchased = db.upsertItem(input("SAMPLE0002", { bucket: "amazon_saved" })).item;
+  db.syncBucketItems("amazon", "manual", [], true, { confirmedEmpty: true });
   db.patchItem(purchased.id, { status: "purchased" });
   const check = { snapshotSource: "live_check" as const, freshnessStatus: "live_check" as const };
 
@@ -595,6 +607,51 @@ test("a check leaves an item archived or purchased, a sync revives only an archi
   assert.equal(db.upsertItem(input("SAMPLE0001")).item.status, "active");
   assert.equal(db.upsertItem(input("SAMPLE0002")).item.status, "purchased");
   assert.equal(db.upsertItem(input("SAMPLE0002", { reactivate: "always" })).item.status, "active");
+});
+
+test("an item you archive stays archived while it is still in the cart", (t) => {
+  const db = memoryDb(t);
+  const cart = ["SAMPLE0001", "SAMPLE0002"].map((id) => input(id, { bucket: "amazon_cart" }));
+  const [first] = db.syncBucketItems("amazon", "amazon_cart", cart, true).syncedItems;
+  const status = () => db.getItemById(first.id)!.status;
+
+  db.patchItem(first.id, { status: "archived" });
+  db.patchItem(first.id, { targetPrice: 20 });
+  db.syncBucketItems("amazon", "amazon_cart", cart, true);
+  assert.equal(status(), "archived");
+
+  // Taken out of the cart and put back in: that is a new wish.
+  db.syncBucketItems("amazon", "amazon_cart", cart.slice(1), true);
+  assert.equal(status(), "archived");
+  db.syncBucketItems("amazon", "amazon_cart", cart, true);
+  assert.equal(status(), "active");
+
+  db.patchItem(first.id, { status: "archived" });
+  db.patchItem(first.id, { status: "active" });
+  assert.equal(status(), "active");
+});
+
+test("the eBay watchlist is the same list on every eBay site", (t) => {
+  const db = memoryDb(t);
+  const watched = (region: "CA" | "US", listedPrice: number) =>
+    input("406000000001", {
+      marketplace: "ebay",
+      bucket: "ebay_watchlist",
+      region,
+      currency: region === "CA" ? "CAD" : "USD",
+      url: `https://www.ebay.${region === "CA" ? "ca" : "com"}/itm/406000000001`,
+      listedPrice,
+    });
+  const [item] = db.syncBucketItems("ebay", "ebay_watchlist", [watched("CA", 100)], true).syncedItems;
+  db.patchItem(item.id, { targetPrice: 80 });
+
+  const abroad = db.syncBucketItems("ebay", "ebay_watchlist", [watched("US", 72)], true);
+  assert.deepEqual([abroad.added, abroad.updated, abroad.archived], [0, 1, 0]);
+  const kept = db.getItemById(item.id)!;
+  assert.deepEqual(
+    [kept.status, kept.region, kept.currency, kept.effectivePrice, kept.targetPrice, kept.url],
+    ["active", "CA", "CAD", 100, 80, "https://www.ebay.ca/itm/406000000001"],
+  );
 });
 
 test("the Prime flag can be switched off, and is kept when nothing is said", (t) => {
@@ -711,6 +768,17 @@ test("an empty sync never archives unless the shop says the list is empty", (t) 
   assert.equal(db.listItems({ status: "active" }).length, 2);
   assert.equal(db.syncBucketItems("amazon", "amazon_cart", rows.slice(0, 1), true).archived, 1);
   assert.equal(db.syncBucketItems("amazon", "amazon_cart", [], true, { confirmedEmpty: true }).archived, 1);
+});
+
+test("one country's cart never archives another country's", (t) => {
+  const db = memoryDb(t);
+  db.syncBucketItems("amazon", "amazon_cart", [input("SAMPLE0001", { bucket: "amazon_cart" })], true, { region: "CA" });
+
+  const american = [input("SAMPLE0002", { bucket: "amazon_cart", region: "US" })];
+  assert.equal(db.syncBucketItems("amazon", "amazon_cart", american, true, { region: "US" }).archived, 0);
+  const empty = { confirmedEmpty: true, region: "US" as const };
+  assert.equal(db.syncBucketItems("amazon", "amazon_cart", [], true, empty).archived, 1);
+  assert.deepEqual(db.listItems({ status: "active" }).map((i) => i.externalId), ["SAMPLE0001"]);
 });
 
 test("a sync that fails half way changes nothing", (t) => {

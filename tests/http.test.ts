@@ -633,14 +633,31 @@ test("cart sync archives only lists the extension saw in full", async (t) => {
   // Rows that cannot be read do not empty the list.
   assert.equal((await sync({ cart: [{ asin: "?" }], complete: { cart: true, saved: false } })).archived, 0);
   assert.equal(active().length, 3);
+  // The empty cart of another country says nothing about this one.
+  assert.equal((await sync({ region: "US", cart: [], complete: { cart: true, saved: true } })).archived, 0);
+  assert.equal(active().length, 3);
 
   // Only the complete bucket loses what is gone.
   assert.equal((await sync({ cart: [], savedForLater: [], complete: { cart: true, saved: false } })).archived, 2);
   assert.deepEqual(active(), ["B0SAMPLE03"]);
 
-  // An old extension with a list that has rows keeps today's rule.
+  // An old extension does not say whether it saw everything. Only an explicit order archives then.
   await sync({ cart: both });
-  assert.equal((await sync({ cart: [both[0]] })).archived, 1);
+  assert.equal((await sync({ cart: [both[0]] })).archived, 0);
+  assert.equal((await sync({ cart: [both[0]], archiveMissing: true })).archived, 1);
+});
+
+test("pasting a link never changes what is known when the shop refuses", async (t) => {
+  const refused = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+  const app = await startServer(t, { fetchImpl: refused });
+  const { token } = app.db.rotateApiToken();
+  const row = { ...cartRow("B0SAMPLE01", 40), inStock: false, isPrime: true };
+  await app.call("/api/sync/amazon", "POST", { savedForLater: [row] }, { authorization: `Bearer ${token}` });
+
+  const { data } = await app.call("/api/items", "POST", { url: "https://www.amazon.ca/dp/B0SAMPLE01", targetPrice: 50 });
+  const { inStock, isPrime, bucket, effectivePrice } = data.item;
+  assert.deepEqual({ inStock, isPrime, bucket, effectivePrice }, { inStock: false, isPrime: true, bucket: "amazon_saved", effectivePrice: 40 });
+  assert.equal(app.db.listAlertLogs({ status: "sent" }).length, 0);
 });
 
 test("a price of 0 or less is no price, shipping may be 0", async (t) => {

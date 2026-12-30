@@ -436,6 +436,9 @@ function parseClockMinutes(hhmm: string): number | null {
   return h * 60 + min;
 }
 
+/** Starts the log line of every alert held back by quiet hours, which is how they are found again. */
+export const QUIET_HOURS_REASON = "Quiet hours";
+
 export function isWithinQuietHours(settings: Pick<AppSettings, "quietHoursEnabled" | "quietHoursStart" | "quietHoursEnd">, now: Date, timezone: string): boolean {
   if (!settings.quietHoursEnabled) return false;
   const start = parseClockMinutes(settings.quietHoursStart);
@@ -540,7 +543,7 @@ export function evaluateAlertDecision(
     return {
       shouldSend: false,
       status: "suppressed",
-      reason: `Quiet hours active (${settings.quietHoursStart}–${settings.quietHoursEnd})`,
+      reason: `${QUIET_HOURS_REASON}. Sent afterwards if the deal is still there.`,
       triggerSummary,
     };
   }

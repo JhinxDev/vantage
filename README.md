@@ -113,7 +113,7 @@ docker compose up -d
 > [!IMPORTANT]
 > Vantage has no login. Keep it on your home network, or put it behind a reverse proxy that asks for one.
 
-Before an update changes the database, Vantage saves a copy in `data/backups/`.
+Before an update changes the database, Vantage saves a copy in `data/backups/`. To go back to an older version, stop Vantage and put that copy in place of `vantage.sqlite` first. Remove `vantage.sqlite-wal` and `vantage.sqlite-shm` as well.
 
 ---
 

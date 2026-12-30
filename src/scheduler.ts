@@ -1,6 +1,7 @@
 import {
   fetchAmazonProduct,
   fetchCamelBaseline,
+  type CamelBaselineResult,
   parseAmazonUrl,
   sanitizeImageUrl,
   sanitizeProductTitle,
@@ -38,6 +39,7 @@ import {
   evaluateAlertDecision,
   isSnoozed,
   isWithinQuietHours,
+  QUIET_HOURS_REASON,
   parseCouponText,
   parsePriceText,
 } from "./scoring.js";
@@ -52,6 +54,7 @@ import type {
   RadarRule,
   TrackedItem,
   VantageConfig,
+  RegionCode,
 } from "./types.js";
 
 export type { JobStart } from "./scheduler/jobs.js";
@@ -59,6 +62,7 @@ export type { JobStart } from "./scheduler/jobs.js";
 const FIRST_PRICE_CHECK_MS = 2 * 60_000;
 const FIRST_RADAR_SCAN_MS = 60_000;
 const DAY_MS = 86_400_000;
+const BASELINE_PAUSE_MS = 6 * 3_600_000;
 
 type TimerName = "price" | "radar" | "prune";
 
@@ -95,6 +99,9 @@ export class VantageScheduler {
   private readonly timers = new Map<TimerName, NodeJS.Timeout>();
   private nextPriceAt: string | null = null;
   private stopped = false;
+  private readonly alerting = new Set<number>();
+  private baselinePausedUntil = 0;
+  private readonly baselineRetryAt = new Map<string, number>();
 
   constructor(db: VantageDatabase, config: VantageConfig, fetchImpl: FetchLike = fetch) {
     this.db = db;
@@ -176,10 +183,27 @@ export class VantageScheduler {
     work().catch((error) => console.error(`[vantage] scheduled ${what} failed`, error));
   }
 
+  /**
+   * The price history site often refuses servers, and a sync waits for the answer. So after a
+   * refusal nobody asks for a while, and a product it has nothing on is asked about once a day.
+   */
+  private async askBaseline(asin: string, region: RegionCode): Promise<CamelBaselineResult> {
+    const key = `${region}:${asin}`;
+    const now = Date.now();
+    if (now < this.baselinePausedUntil || now < (this.baselineRetryAt.get(key) ?? 0)) {
+      return { ok: false, camelAtlPrice: null, camelAvg90d: null, title: null, detail: "Not asked again yet" };
+    }
+    const baseline = await fetchCamelBaseline(asin, region, this.fetchImpl);
+    const answered = baseline.detail === undefined || baseline.detail === "HTTP 404";
+    if (!answered) this.baselinePausedUntil = Date.now() + BASELINE_PAUSE_MS;
+    else if (!baseline.ok) this.baselineRetryAt.set(key, Date.now() + DAY_MS);
+    return baseline;
+  }
+
   async bootstrapBaseline(item: TrackedItem): Promise<TrackedItem> {
     if (item.marketplace !== "amazon") return item;
     if (item.camelAtlPrice !== null && item.camelAvg90d !== null) return item;
-    const baseline = await fetchCamelBaseline(item.externalId, item.region, this.fetchImpl);
+    const baseline = await this.askBaseline(item.externalId, item.region);
     if (baseline.ok) {
       return (
         this.db.updateItemBaselines(item.id, baseline.camelAtlPrice, baseline.camelAvg90d) ?? item
@@ -268,7 +292,7 @@ export class VantageScheduler {
         }
       }
 
-      const baseline = await fetchCamelBaseline(amazonParsed.asin, amazonParsed.region, this.fetchImpl);
+      const baseline = await this.askBaseline(amazonParsed.asin, amazonParsed.region);
       if (baseline.title && title.startsWith("Amazon Item ")) {
         title = sanitizeProductTitle(baseline.title) || baseline.title;
       }
@@ -436,6 +460,18 @@ export class VantageScheduler {
   }
 
   async evaluateAndNotifyItem(item: TrackedItem): Promise<boolean> {
+    // The same item can come from two lists or two syncs at once. One of them speaks for both.
+    if (this.alerting.has(item.id)) return false;
+    this.alerting.add(item.id);
+    try {
+      const current = this.db.getItemById(item.id);
+      return current?.status === "active" ? await this.notifyItem(current) : false;
+    } finally {
+      this.alerting.delete(item.id);
+    }
+  }
+
+  private async notifyItem(item: TrackedItem): Promise<boolean> {
     const settings = this.db.getSettings();
     const webhookUrl = this.db.getDiscordWebhookUrl();
     const scoreResult = this.db.scoreItem(item).result;
@@ -520,9 +556,11 @@ export class VantageScheduler {
     if (!existing) {
       return { item: null, status: "not_found", alertSent: false };
     }
-    const failed = (status: "throttled" | "error", detail?: string) => {
+    const failed = async (status: "throttled" | "error", detail?: string) => {
       this.db.markItemChecked(existing.id, status);
-      return { item: this.db.getItemById(existing.id), status, alertSent: false, detail };
+      // A shop that refuses must not swallow an alert that only waited for the end of quiet hours.
+      const alertSent = this.db.isAlertHeld({ itemId: existing.id }) && (await this.evaluateAndNotifyItem(existing));
+      return { item: this.db.getItemById(existing.id), status, alertSent, detail };
     };
     // A check never changes whether an item is active, archived or purchased.
     const unchanged = {
@@ -566,6 +604,9 @@ export class VantageScheduler {
         sellerName: check.sellerName,
       };
     }
+
+    // Deleted while the shop was answering.
+    if (!this.db.getItemById(existing.id)) return { item: null, status: "not_found", alertSent: false };
 
     const priced =
       computeEffectivePrice(read.listedPrice, read.couponDiscount, read.shippingCost ?? existing.shippingCost) !== null;
@@ -719,6 +760,7 @@ export class VantageScheduler {
     const matched = matchRadarRules(candidates, rules);
     result.matchedDeals = matched.length;
     const webhookUrl = this.db.getDiscordWebhookUrl();
+    const quiet = isWithinQuietHours(this.db.getSettings(), new Date(), this.config.timezone);
 
     for (const m of matched) {
       const res = this.db.upsertRadarDeal({
@@ -737,9 +779,27 @@ export class VantageScheduler {
         reasons: m.reasons,
       });
       result.deals.push(res.deal);
-      if (!res.isNew) continue;
-      result.newDeals += 1;
+      if (res.isNew) result.newDeals += 1;
       if (!m.rule.notifyDiscord || !webhookUrl) continue;
+      const held = !res.isNew && res.deal.status === "new" && this.db.isAlertHeld({ radarDealId: res.deal.id });
+      if (!res.isNew && !held) continue;
+      if (quiet) {
+        if (!held) {
+          this.db.recordAlertLog({
+            itemId: null,
+            radarDealId: res.deal.id,
+            channel: "discord",
+            title: res.deal.title,
+            effectivePrice: res.deal.price,
+            currency: res.deal.currency,
+            dealScore: res.deal.dealScore,
+            triggerReason: `Radar Rule: ${m.rule.name}`,
+            status: "suppressed",
+            detail: `${QUIET_HOURS_REASON}. Sent afterwards if the deal is still there.`,
+          });
+        }
+        continue;
+      }
 
       const sendRes = await sendDiscordRadarAlert(webhookUrl, res.deal, m.rule.name, this.fetchImpl);
       if (sendRes.ok) {
@@ -783,7 +843,9 @@ export class VantageScheduler {
     const webhookUrl = this.db.getDiscordWebhookUrl();
     let alertsSent = 0;
 
-    if (saved.hunt.notifyDiscord && webhookUrl) {
+    // A steal that was not announced stays unannounced, so the next search after quiet hours sends it.
+    const quiet = isWithinQuietHours(this.db.getSettings(), new Date(), this.config.timezone);
+    if (saved.hunt.notifyDiscord && webhookUrl && !quiet) {
       for (const steal of saved.newSteals.slice(0, 3)) {
         const res = await sendDiscordEbayHuntAlert(webhookUrl, saved.hunt, steal, this.fetchImpl);
         if (res.ok) {
@@ -957,6 +1019,9 @@ export class VantageScheduler {
     if (
       saved.link.notifyDiscord &&
       preset !== "muted" &&
+      amazonItem.status === "active" &&
+      // The comparison is only as good as the Amazon price in it.
+      amazonItem.priceStatus !== "stale" &&
       !isSnoozed(amazonItem) &&
       !isWithinQuietHours(settings, new Date(), this.config.timezone) &&
       saved.newSteals.length > 0

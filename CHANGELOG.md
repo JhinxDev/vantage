@@ -27,9 +27,15 @@ A rework of the whole app: a new interface, a server that checks every item in t
 - A price of 0 is never stored. Existing ones are removed on the first start.
 - Checking the price of an archived or bought item no longer puts it back on the list.
 - "All-time low" needs real long-term data. Vantage no longer claims it after a few days of its own readings.
-- An empty or half-loaded cart page no longer archives your items.
+- An empty or half-loaded cart page no longer archives your items, and neither does the cart of another country's Amazon.
+- Syncing no longer waits on a price history site that refuses the server. It is asked again after six hours.
 - An alert no longer goes out for a price that is more than three days old.
-- "Stay quiet" on an item now also holds back its eBay alerts.
+- "Stay quiet" on an item now also holds back its eBay alerts, and so does buying or archiving it.
+- Quiet hours now hold back every kind of alert, and one that was held is sent afterwards if the deal is still there.
+- One deal is announced once, also when it is in the cart and in Saved for later.
+- An item you archive stays archived while it is still in your cart. Taking it out and adding it again brings it back.
+- Your eBay watchlist opened on another eBay site no longer doubles or archives items.
+- Pasting a link you already track no longer changes its stock, its Prime mark or its list.
 - All alerts of an item are shown, and a repeated held-back alert is counted instead of listed again.
 
 ### Security

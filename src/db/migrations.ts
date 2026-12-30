@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { sanitizeImageUrl, sanitizeProductTitle } from "../collectors/amazon.js";
 import type { DbContext, Row } from "./context.js";
@@ -30,10 +30,12 @@ export function runMigrations(ctx: DbContext, dbPath: string): void {
   }
 }
 
-/** Keeps the file as it was before the upgrade. Without that copy nothing is changed. */
+/**
+ * Keeps the file as it was before the upgrade. Without that copy nothing is changed. An earlier
+ * copy is replaced: whoever went back to it and upgrades again has everything it held, and more.
+ */
 function backUp(ctx: DbContext, dbPath: string): void {
   const target = join(dirname(dbPath), "backups", `vantage-before-v${SCHEMA_VERSION}.sqlite`);
-  if (existsSync(target)) return;
   // Written under another name first, so a half written copy never passes for a backup.
   const partial = `${target}.partial`;
   try {
@@ -59,6 +61,7 @@ function upgradeToPriceHistory(ctx: DbContext): void {
     ALTER TABLE tracked_items ADD COLUMN previous_price REAL;
     ALTER TABLE tracked_items ADD COLUMN price_changed_at TEXT;
     ALTER TABLE tracked_items ADD COLUMN price_change_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tracked_items ADD COLUMN archived_by_user INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE alert_logs ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE alert_logs ADD COLUMN last_seen_at TEXT;
     UPDATE alert_logs SET last_seen_at = created_at;

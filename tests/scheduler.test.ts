@@ -6,6 +6,7 @@ import { JobBoard } from "../src/scheduler/jobs.js";
 import { VantageScheduler } from "../src/scheduler.js";
 
 const DAY_MS = 86_400_000;
+const WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/test-token";
 
 type Reply = "price" | "noprice" | "refuse" | "forbidden" | "broken";
 
@@ -25,15 +26,18 @@ function setup(t: TestContext) {
   const db = new VantageDatabase(config, ":memory:");
   const replies = new Map<string, Reply>();
   const asked: string[] = [];
-  const state = { amazon: "price" as Reply, ebay: "price" as Reply, price: "50.00", feeds: 0 };
+  const state = { amazon: "price" as Reply, ebay: "price" as Reply, price: "50.00", feeds: 0, history: 404, historyAsked: 0, rss: "<rss></rss>" };
 
   const fetchImpl = (async (input: unknown) => {
     const url = String(input);
     if (url.includes("redflagdeals") || url.includes("top_drops")) {
       state.feeds += 1;
-      return new Response("<rss></rss>", { status: url.includes("top_drops") ? 403 : 200 });
+      return new Response(state.rss, { status: url.includes("top_drops") ? 403 : 200 });
     }
-    if (url.includes("camelcamelcamel")) return new Response("", { status: 404 });
+    if (url.includes("camelcamelcamel")) {
+      state.historyAsked += 1;
+      return new Response("", { status: state.history });
+    }
     if (url.includes("discord.com")) return new Response(null, { status: 204 });
 
     const shop = url.includes("ebay") ? "ebay" : "amazon";
@@ -243,9 +247,9 @@ test("no alert goes out for an old price, and it does once the price is confirme
   assert.equal((await scheduler.refreshSingleItem(item.id)).alertSent, true);
 });
 
-test("an item that should stay quiet sends no eBay alert either", async (t) => {
-  const { db, scheduler, add } = setup(t);
-  db.updateSettings({ discordWebhookUrl: "https://discord.com/api/webhooks/123456789012345678/test-token" });
+test("eBay alerts need an active item with a price that is not old", async (t) => {
+  const { db, scheduler, add, age } = setup(t);
+  db.updateSettings({ discordWebhookUrl: WEBHOOK });
   const listing = (itemId: string) => ({
     itemId,
     title: "Basalt P5 2TB NVMe SSD Brand New Sealed",
@@ -270,6 +274,61 @@ test("an item that should stay quiet sends no eBay alert either", async (t) => {
   const quiet = track("B0QUIET001");
   db.patchItem(quiet, { snoozedUntil: new Date(Date.now() + 7 * DAY_MS).toISOString() });
   assert.equal((await scheduler.ingestCrossMarketListings(quiet, [listing("406000000002")]))?.alertsSent, 0);
+
+  const bought = track("B0BOUGHT01");
+  db.patchItem(bought, { status: "purchased" });
+  assert.equal((await scheduler.ingestCrossMarketListings(bought, [listing("406000000003")]))?.alertsSent, 0);
+
+  const old = track("B0OLD00001");
+  db.db.prepare("UPDATE tracked_items SET last_price_at = ? WHERE id = ?").run(new Date(Date.now() - 20 * DAY_MS).toISOString(), old);
+  assert.equal((await scheduler.ingestCrossMarketListings(old, [listing("406000000004")]))?.alertsSent, 0);
+});
+
+test("one deal seen twice at the same time is announced once", async (t) => {
+  const { db, scheduler, add } = setup(t);
+  db.updateSettings({ discordWebhookUrl: WEBHOOK });
+  const item = db.patchItem(add("amazon", "AMAZON0001", 40).id, { targetPrice: 50 })!;
+  assert.deepEqual(await Promise.all([scheduler.evaluateAndNotifyItem(item), scheduler.evaluateAndNotifyItem(item)]), [true, false]);
+  // The copy in hand still says "never alerted". What counts is what is stored.
+  assert.equal(await scheduler.evaluateAndNotifyItem(item), false);
+  assert.equal(db.listAlertLogs({ status: "sent" }).length, 1);
+});
+
+test("an item deleted during its check stays deleted", async (t) => {
+  const { db, scheduler, add } = setup(t);
+  const item = add("amazon", "AMAZON0001");
+  const check = scheduler.refreshSingleItem(item.id);
+  db.deleteItem(item.id);
+  assert.equal((await check).status, "not_found");
+  assert.equal(db.listItems({ status: "all" }).length, 0);
+});
+
+test("quiet hours hold every alert back and send it afterwards", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T12:00:00Z") });
+  const { db, scheduler, state, add } = setup(t);
+  const quiet = (on: boolean) => db.updateSettings({ quietHoursEnabled: on, quietHoursStart: "00:00", quietHoursEnd: "23:59" });
+  db.updateSettings({ discordWebhookUrl: WEBHOOK });
+  quiet(true);
+  const sent = () => db.listAlertLogs({ status: "sent" }).length;
+
+  db.createRadarRule({ name: "Widgets", keywords: ["widget"], sources: ["rfd"] });
+  state.rss = "<rss><channel><item><title>Shop: Sample Widget $20</title><link>https://forums.redflagdeals.com/sample-widget-1/</link></item></channel></rss>";
+  await scheduler.runRadarScan();
+  await scheduler.runRadarScan();
+  assert.equal(sent(), 0);
+  assert.equal(db.listAlertLogs({ status: "suppressed" }).length, 1);
+
+  const item = db.patchItem(add("amazon", "AMAZON0001", 40).id, { targetPrice: 50 })!;
+  assert.equal(await scheduler.evaluateAndNotifyItem(item), false);
+
+  quiet(false);
+  assert.equal((await scheduler.runRadarScan()).alertsSent, 1);
+  assert.equal((await scheduler.runRadarScan()).alertsSent, 0);
+  // The shop refuses this check, but the price is recent and its alert was only waiting.
+  state.amazon = "refuse";
+  assert.equal((await scheduler.refreshSingleItem(item.id)).alertSent, true);
+  assert.equal((await scheduler.refreshSingleItem(item.id)).alertSent, false);
+  assert.equal(sent(), 2);
 });
 
 test("a radar run reports its feeds as a job", async (t) => {
@@ -306,6 +365,28 @@ test("a failed job ends as an error and does not take the process down", async (
   assert.equal(job.status, "error");
   assert.ok(job.finishedAt);
   await assert.rejects(started.outcome, /boom/);
+});
+
+test("a price history site that refuses is left alone for a while", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T12:00:00Z") });
+  const { scheduler, state, add } = setup(t);
+  const items = ["AMAZON0001", "AMAZON0002", "AMAZON0003"].map((id) => add("amazon", id));
+  const askAll = async () => {
+    state.historyAsked = 0;
+    for (const item of items) await scheduler.bootstrapBaseline(item);
+    return state.historyAsked;
+  };
+
+  state.history = 403;
+  assert.equal(await askAll(), 1);
+  assert.equal(await askAll(), 0);
+  t.mock.timers.setTime(Date.parse("2026-12-20T18:00:01Z"));
+  // It answers again, but knows none of these products: each is asked about once a day.
+  state.history = 404;
+  assert.equal(await askAll(), 3);
+  assert.equal(await askAll(), 0);
+  t.mock.timers.setTime(Date.parse("2026-12-21T18:00:02Z"));
+  assert.equal(await askAll(), 3);
 });
 
 test("timers check prices after 2 minutes, scan the radar only with a rule, and stop cleanly", async (t) => {
